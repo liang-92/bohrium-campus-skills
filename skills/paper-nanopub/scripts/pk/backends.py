@@ -897,7 +897,7 @@ def render_page(path: str, page: int, dpi: int = 200) -> bytes | None:
     return None
 
 
-def ocr_image(png: bytes, lang: str = "eng") -> str | None:
+def ocr_image(png: bytes, lang: str = "eng", min_chars: int = 20) -> str | None:
     """OCR a PNG through tesseract or the platform ocr-tool, if present."""
     exe = shutil.which("tesseract")
     with tempfile.TemporaryDirectory() as td:
@@ -934,8 +934,39 @@ def ocr_image(png: bytes, lang: str = "eng") -> str | None:
                      "-Path", img, "-Lang", win_lang],
                     capture_output=True, timeout=180)
                 text = proc.stdout.decode("utf-8", "replace").strip()
-                if proc.returncode == 0 and len(text) >= 20:
+                if proc.returncode == 0 and len(text) >= min_chars:
                     return text
             except Exception:
                 pass
     return None
+
+
+def ocr_words(png: bytes, lang: str = "eng") -> List[Dict[str, Any]]:
+    """OCR that also returns word boxes, for ruled/image tables.
+
+    Plain text OCR loses row alignment; cells need the word x/y to cluster
+    into rows and columns.  Only the Windows engine exposes boxes, so this
+    returns [] when it is unavailable.
+    """
+    ps = ((r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+           if os.path.exists(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe") else None)
+          or shutil.which("powershell.exe") or shutil.which("pwsh"))
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_ocr_words.ps1")
+    if not ps or not os.path.exists(script):
+        return []
+    win_lang = "zh-Hans-CN" if str(lang).lower().startswith(("chi", "zh")) else "en-US"
+    with tempfile.TemporaryDirectory() as td:
+        img = os.path.join(td, "page.png")
+        with open(img, "wb") as fh:
+            fh.write(png)
+        try:
+            proc = subprocess.run(
+                [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                 "-Path", img, "-Lang", win_lang],
+                capture_output=True, timeout=180)
+            if proc.returncode != 0:
+                return []
+            rows = json.loads(proc.stdout.decode("utf-8", "replace") or "[]")
+        except Exception:
+            return []
+    return [r for r in rows if isinstance(r, dict) and str(r.get("text") or "").strip()]

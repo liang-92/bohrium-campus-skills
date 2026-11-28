@@ -57,6 +57,8 @@ class _Doc:
 
     def add(self, text: str, kind: str = "body", level: int = 0,
             page: int | None = None, size: float = 10.0) -> Dict[str, Any]:
+        # HTML comments are authoring metadata, never manuscript content.
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
         text = re.sub(r"[ \t]+", " ", text).strip()
         m = LOC_PREFIX.match(text)
         if m:

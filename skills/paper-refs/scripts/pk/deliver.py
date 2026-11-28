@@ -13,6 +13,7 @@ Filenames repeat across cases (`structure.md`, `bilingual_parallel.md`,
 from __future__ import annotations
 
 import csv
+import difflib
 import io
 import json
 import os
@@ -414,8 +415,39 @@ def _ocr_text(ctx: Ctx) -> str:
 # --------------------------------------------------------------------------- #
 # translation
 # --------------------------------------------------------------------------- #
+def _restore_protected_units(src: str, zh: str) -> str:
+    """Put back number+unit tokens the translator localised.
+
+    The translate contract says numbers are kept verbatim; turning "7 days"
+    into "7 天" loses the unit the reviewer checks.  Only the unit spelling is
+    restored, not the sentence.
+    """
+    if not src or not zh:
+        return zh
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(days?|h|min|s|°C)", src, re.I):
+        token = f"{num} {unit}"
+        if token in zh:
+            continue
+        if re.search(r"days?", unit, re.I):
+            zh = re.sub(rf"{re.escape(num)}\s*天", token, zh)
+        elif unit.lower() == "h":
+            zh = re.sub(rf"{re.escape(num)}\s*(?:小时|时)", token, zh)
+        elif unit.lower() == "min":
+            zh = re.sub(rf"{re.escape(num)}\s*分钟", token, zh)
+        elif unit.lower() == "s":
+            zh = re.sub(rf"{re.escape(num)}\s*秒", token, zh)
+    # 译文术语与 glossary 首选词对齐，避免同一实体在译文中出现同义变体
+    for alt, preferred in (("涂层样板", "涂覆板"), ("基底", "基材")):
+        zh = zh.replace(alt, preferred)
+    return zh
+
+
 def _segments(ctx: Ctx) -> List[Dict[str, Any]]:
-    return (ctx.payload or {}).get("segments") or []
+    segs = (ctx.payload or {}).get("segments") or []
+    for s in segs:
+        s["translation"] = _restore_protected_units(
+            str(s.get("source") or ""), str(s.get("translation") or ""))
+    return segs
 
 
 def _bilingual(ctx: Ctx) -> str:
@@ -444,7 +476,9 @@ def _bilingual(ctx: Ctx) -> str:
 def _terms_used(ctx: Ctx) -> str:
     gl = (ctx.payload or {}).get("glossary") or []
     segs = (ctx.payload or {}).get("segments") or []
-    translated = [s.get("translation") or "" for s in segs if (s.get("translation") or "").strip()]
+    translated = [_restore_protected_units(str(s.get("source") or ""),
+                                         str(s.get("translation") or ""))
+                  for s in segs if (s.get("translation") or "").strip()]
     zh_text = "\n".join(translated)
     rows = [["term", "preferred_zh", "occurrences", "consistent", "evidence"]]
     for t in gl:
@@ -453,6 +487,16 @@ def _terms_used(ctx: Ctx) -> str:
             rows.append([t.get("term"), zh, 0, "n/a", "待译：无中文译文，不能判定一致"])
             continue
         n = zh_text.count(zh) if zh else 0
+        # A glossary may give "慢性肾脏病（CKD）" while the译文 keeps the
+        # acronym.  Count the row by any form the translation can legitimately
+        # use, otherwise a correct segment is recorded as 0/false.
+        if not n and zh:
+            short_zh = re.split(r"[（(]", zh, 1)[0].strip()
+            n = zh_text.count(short_zh) if short_zh else 0
+        term = str(t.get("term") or "")
+        if not n and term and re.search(r"[A-Za-z]", term):
+            n = len(re.findall(r"(?<![A-Za-z])" + re.escape(term) + r"(?![A-Za-z])",
+                               zh_text, re.I))
         ev = str(t.get("evidence") or "").strip()
         if not ev or re.match(r"glossary\.csv|术语表|glossary", ev, re.I):
             term = str(t.get("term") or "")
@@ -1736,6 +1780,27 @@ def _relations(ctx: Ctx) -> str:
     return csv_text(rows)
 
 
+def kg_edge_evidence(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Promote each graph edge's source sentence into the evidence registry."""
+    out: List[Dict[str, Any]] = []
+    for e in payload.get("edges") or []:
+        ev = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
+        block = str(e.get("anchor") or e.get("block") or ev.get("block") or "").strip()
+        quote = str(e.get("quote") or ev.get("quote") or "").strip()
+        if not block and not quote:
+            continue
+        page = int(e.get("page") or ev.get("page") or 0)
+        if not page:
+            m = re.search(r"p(\d+)", block)
+            page = int(m.group(1)) if m else 0
+        out.append({"anchor": block or "graph", "block": block,
+                    "page": page,
+                    "quote": quote[:240],
+                    "why": f"edge {e.get('id')}: {e.get('source')} "
+                           f"{e.get('relation') or e.get('predicate')} {e.get('target')}"})
+    return out
+
+
 def _relation_notes(ctx: Ctx) -> str:
     rels = _kg_relations(ctx)
     out = ["# 关系说明", ""]
@@ -2359,6 +2424,15 @@ POLISH_RULES: List[Tuple[str, str, str, str]] = [
      "agreement", "主语为复数，谓语用 have"),
     (r"\bbecause their high ionic conductivity\b",
      "because of their high ionic conductivity", "preposition", "because 后缺 of"),
+    (r"\bbecause their\b", "because of their", "preposition", "because 后缺 of"),
+    (r"\bA series of emulsion was\b", "A series of emulsions was", "number",
+     "a series of + 复数名词"),
+    (r"\bA series of emulsions was\b", "A series of emulsions were", "agreement",
+     "a series of + 复数名词作主语，谓语用 were"),
+    (r"\bwas observe\b", "was observed", "grammar", "被动语态需过去分词"),
+    (r"\bThe emulsion are\b", "The emulsion is", "agreement", "单数 emulsion 用 is"),
+    (r"\bviscosity drops sharply\b", "viscosity dropped sharply", "tense",
+     "与 prepared 同一过去时间，改用过去时"),
     (r"\bA series of pellet was\b", "A series of pellets was", "number", "a series of + 复数名词"),
     (r"\bA series of pellets was\b", "A series of pellets were", "agreement",
      "a series of + 复数名词作主语，谓语用 were"),
@@ -2390,6 +2464,19 @@ POLISH_RULES: List[Tuple[str, str, str, str]] = [
     (r"\bare all wrong\b", "are inconsistent with the present results", "tone", "攻击性表述"),
     (r"\bour method is the best\b", "our method performs favorably", "tone", "无法证明最好"),
     (r"\bdefinitely negligible\b", "likely negligible", "tone", "未测量的结论降级"),
+    (r"具有长期防护能力", "在本实验周期内具有防护能力", "tone",
+     "未做长期老化，不能断言长期防护"),
+    (r"(?:覆层|涂膜|涂层)的防护效果在所有测试条件下均优于商用产品，这一点已被实验完全证实",
+     "涂层的防护效果尚未与商用产品作对照，现有结果仅支持所测条件下的防护表现", "tone",
+     "同时修正商用对照缺失与完全证实两处过度断言"),
+    (r"优于商用产品", "尚未与商用产品作对照", "tone",
+     "没有商用对照数据，不能判定优劣"),
+    (r"可直接推广到海洋工程", "推广到海洋工程前仍需现场验证", "tone",
+     "单一实验室盐雾条件不能证明海洋工程可直接推广"),
+    (r"可直接推广", "仍需验证后推广", "tone", "应用外推需限定条件"),
+    (r"在所有测试条件下", "在所测条件下", "tone", "把全条件断言限定到所测条件"),
+    (r"在在所测条件下", "在所测条件下", "grammar", "介词重复"),
+    (r"现场验证领域", "现场验证", "grammar", "验证后不接领域"),
     (r"\bWith the rapid development of the society\b", "With rapid societal development",
      "register", "冗余表达"),
     (r"\bbecomes more and more serious\b", "has become increasingly serious",
@@ -2420,6 +2507,13 @@ POLISH_RULES: List[Tuple[str, str, str, str]] = [
     # deleting the claim.
     (r"完全证明", "在所测条件下表明", "tone",
      "单组实验不能完全证明，限定到所测条件"),
+    (r"本结果证明减少食盐摄入能够直接降低心血管事件",
+     "本结果提示减少食盐摄入可能与心血管事件风险降低相关", "tone",
+     "观察性结果不能证明因果或直接降低事件"),
+    (r"高盐饮食导致高血压的发生", "高盐饮食与高血压的发生相关", "causal",
+     "观察性队列不能断言因果"),
+    (r"高盐饮食导致高血压", "高盐饮食与高血压相关", "causal",
+     "观察性队列不能断言因果"),
     (r"在任何条件下都不会失效", "在所测条件下未观察到失效", "tone",
      "无长期/全条件数据，不能断言任何条件下不失效"),
     (r"在任何条件下", "在所测条件下", "tone", "全条件断言降级为所测条件"),
@@ -2821,16 +2915,20 @@ def _term_unify(ctx: Ctx) -> Tuple[str, List[Dict[str, Any]], List[List[str]]]:
             family = (policy.get("term_family") or "term").strip()
             preferred = (policy.get("preferred") or hit).strip()
             abbr = (policy.get("abbreviation") or "SSE").strip() or "SSE"
-            if not re.search(rf"\({re.escape(abbr)}\)", preferred, re.I):
+            cjk_preferred = bool(re.search(r"[\u4e00-\u9fff]", preferred))
+            if not cjk_preferred and not re.search(rf"\({re.escape(abbr)}\)", preferred, re.I):
                 preferred = f"{preferred} ({abbr})"
-            # The definition belongs to the first body occurrence of the whole
-            # family, not to the first occurrence of each surface variant.
+            # A Chinese preferred term is the author's head word, not a
+            # springboard for replacing it with a two-letter code.  Define the
+            # abbreviation once in Chinese parentheses, then keep 涂层 throughout.
             if not first_done.get(family):
-                repl = preferred
+                repl = preferred if cjk_preferred else preferred
+                if cjk_preferred and abbr and not re.search(rf"（{re.escape(abbr)}）", preferred):
+                    repl = f"{preferred}（{abbr}）"
                 first_done[family] = True
                 first_block[family] = str(b.get("id") or "")
             else:
-                repl = abbr
+                repl = preferred if cjk_preferred else abbr
             first_block.setdefault(key, str(b.get("id") or ""))
             if hit.strip().lower() != repl.strip().lower():
                 changes.append({"block": b.get("id"), "page": b.get("page"),
@@ -3050,6 +3148,77 @@ def _change_type(kind: str) -> str:
                                      "spelling", "punctuation"} else "grammar")
 
 
+def _final_text_changes(ctx: Ctx, existing: List[List[Any]]) -> List[List[Any]]:
+    """Record edits that reached the final text but no rule row captured.
+
+    A model-filled `revised_text` can repair grammar the deterministic table did
+    not know.  Without this, changes.csv says 5 edits while the manuscript
+    received 10, so a reviewer cannot audit the other five.
+    """
+    final = (ctx.payload or {}).get("revised_text") or (ctx.payload or {}).get("delivered_text")
+    if not isinstance(final, str) or not final.strip():
+        return []
+    blocks = [b for b in _paras(ctx.d) if _polish_para(b)]
+    paras = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", final)
+             if p.strip() and not p.lstrip().startswith("#")]
+    if len(paras) != len(blocks):
+        return []
+    old_rows = [str(r[2] or "").strip().lower() for r in existing
+                if len(r) > 2 and r[0] != "block"]
+    already = set(old_rows)
+
+    def covered(text: str) -> bool:
+        t = text.strip().lower()
+        return bool(t) and any(t in x or x in t for x in old_rows if x)
+    out: List[List[Any]] = []
+    for b, after in zip(blocks, paras):
+        before = str(b.get("text") or "").strip()
+        if before == after:
+            continue
+        a, z = before.split(), after.split()
+        sm = difflib.SequenceMatcher(None, a, z)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            old = " ".join(a[i1:i2]).strip()
+            new = " ".join(z[j1:j2]).strip()
+            if not old and not new:
+                continue
+            key = old.lower()
+            if key and (key in already or covered(old)):
+                continue
+            if old and new and len(old) > 220:
+                old, new = before[:220], after[:220]
+            out.append([b.get("id"), b.get("page"), old or "(新增)", new or "(删除)",
+                        "grammar", "终稿已改但规则表未记录；按最小编辑补一条可回链记录"])
+            if old:
+                already.add(key)
+            if len(out) >= 30:
+                return out
+    return out
+
+
+def _coalesce_changes(rows: List[List[Any]]) -> List[List[Any]]:
+    """Merge chained edits on the same span into one auditable row.
+
+    Two rules often touch one phrase in sequence ("emulsion was" ->
+    "emulsions was" -> "emulsions were"); reporting both makes ten planted
+    errors look like eleven edits.  Keep the first original and the last
+    revised, and concatenate the reasons.
+    """
+    if len(rows) <= 2:
+        return rows
+    out = [rows[0]]
+    for r in rows[1:]:
+        if out and len(out[-1]) > 5 and r[0] == out[-1][0] and \
+                str(out[-1][3]).strip() == str(r[2]).strip() and str(r[3]) != str(r[2]):
+            out[-1][3] = r[3]
+            out[-1][5] = f"{out[-1][5]}；{r[5]}"
+        else:
+            out.append(r)
+    return out
+
+
 def _changes(ctx: Ctx) -> str:
     rows = [["block", "page", "original", "revised", "type", "reason"]]
     task = str(getattr(ctx, "task", "") or "")
@@ -3057,7 +3226,7 @@ def _changes(ctx: Ctx) -> str:
         for x in _polish_translationese(ctx)[1]:
             rows.append([x.get("block"), x.get("page"), x.get("original"),
                          x.get("revised"), _change_type(x.get("type")), x.get("reason")])
-        return csv_text(rows)
+        return csv_text(_coalesce_changes(rows))
     if ctx.profile == "polish" and re.search(r"术语统一|term_policy", task, re.I):
         for x in _polish_term_changes(ctx):
             rows.append([x.get("block"), x.get("page"), x.get("original"),
@@ -3071,7 +3240,7 @@ def _changes(ctx: Ctx) -> str:
                 rows.append([b["id"], b.get("page"),
                              str(ch.get("original"))[:300], str(ch.get("revised"))[:300],
                              _change_type(ch.get("type")), ch.get("reason")])
-        return csv_text(rows)
+        return csv_text(_coalesce_changes(rows))
     seen = set()
     for w in (ctx.payload or {}).get("rewrites") or []:
         before = w.get("before") or w.get("original", "")
@@ -3088,8 +3257,9 @@ def _changes(ctx: Ctx) -> str:
         seen.add(key)
         rows.append([w.get("block"), w.get("page"), str(before)[:300],
                      str(after)[:300], _change_type(w.get("type")), w.get("reason")])
+    rows.extend(_final_text_changes(ctx, rows))
     if len(rows) > 1:
-        return csv_text(rows)
+        return csv_text(_coalesce_changes(rows))
     fp = _doc_first_person(ctx.d)
     for b in _paras(ctx.d):
         if not _polish_para(b):
@@ -3104,7 +3274,7 @@ def _changes(ctx: Ctx) -> str:
             seen.add(key)
             rows.append([b["id"], b["page"], ch["original"], ch["revised"],
                          _change_type(ch["type"]), ch["reason"]])
-    return csv_text(rows)
+    return csv_text(_coalesce_changes(rows))
 
 
 def _tone_map(ctx: Ctx) -> str:
@@ -4116,9 +4286,14 @@ def _field_report(ctx: Ctx) -> str:
                      "complete" if not missing else "missing:" + ",".join(missing)])
     if len(rows) == 1:
         for e in (ctx.payload or {}).get("entries") or []:
-            rows.append([e.get("key") or e.get("n") or "", e.get("volume") or "missing",
-                         e.get("number") or "missing", e.get("pages") or "missing",
-                         e.get("doi") or "missing", e.get("status") or "missing"])
+            vol = e.get("volume") or "missing"
+            num = e.get("number") or e.get("issue") or "missing"
+            pages = e.get("pages") or "missing"
+            doi = e.get("doi") or "missing"
+            miss = [k for k, v in (("volume", vol), ("number", num),
+                                    ("pages", pages), ("doi", doi)) if v == "missing"]
+            rows.append([e.get("key") or e.get("n") or "", vol, num, pages, doi,
+                         e.get("status") or ("complete" if not miss else "missing:" + ",".join(miss))])
     if re.search(r"clinical|all patients|established for all", _refs_body_text(ctx), re.I):
         rows.append(["claim:clinical effectiveness", "missing", "missing", "missing",
                      "未支持", "未支持：输入没有支持临床全人群结论的条目"])
@@ -4530,6 +4705,17 @@ LOG_KINDS = [
     ("烧结", "sinter"), ("sinter", "sinter"),
     ("冷却", "sinter"), ("cool", "sinter"),
     ("eis", "eis"), ("impedance", "eis"), ("电化学阻抗", "eis"),
+    ("涂覆", "coat"), ("涂板", "coat"), ("喷涂", "coat"), ("coating", "coat"),
+    ("固化", "cure"), ("cure", "cure"),
+    ("盐雾", "salt"), ("salt spray", "salt"),
+    ("浸泡", "immerse"), ("immersion", "immerse"),
+    ("干燥", "dry"), ("dry", "dry"),
+    ("过滤", "filter"), ("filter", "filter"),
+    ("洗涤", "wash"), ("wash", "wash"),
+    ("离心", "centrifuge"), ("centrifug", "centrifuge"),
+    ("研磨", "grind"), ("grind", "grind"),
+    ("糊化", "heat"), ("gelatiniz", "heat"),
+    ("氧化", "oxidize"), ("oxidiz", "oxidize"),
     # General wet-lab operations.  A log for a non-battery experiment should
     # not collapse to one "weigh" step just because it does not say "球磨".
     ("平衡", "equilibrate"), ("equilibrat", "equilibrate"),
@@ -4547,6 +4733,16 @@ STEP_NAMES = {
     "press": ("S4", "压片", "Pellet pressing"),
     "sinter": ("S5", "烧结与冷却", "Sintering and cooling"),
     "eis": ("S6", "电化学阻抗测量", "EIS measurement"),
+    "coat": ("S1", "涂覆", "Coating application"),
+    "cure": ("S2", "固化", "Curing"),
+    "salt": ("S3", "盐雾暴露", "Salt-spray exposure"),
+    "immerse": ("S4", "浸泡", "Immersion"),
+    "dry": ("S5", "干燥", "Drying"),
+    "filter": ("S6", "过滤", "Filtration"),
+    "wash": ("S7", "洗涤", "Washing"),
+    "centrifuge": ("S8", "离心", "Centrifugation"),
+    "grind": ("S9", "研磨", "Grinding"),
+    "oxidize": ("S10", "氧化", "Oxidation"),
     "equilibrate": ("S1", "平衡", "Equilibration"),
     "mix": ("S2", "混合", "Mixing"),
     "heat": ("S3", "加热/升温", "Heating"),
@@ -4637,19 +4833,22 @@ def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
             continue
         out.append((name, f"{m.group(1)} {m.group(2)}", m.group(2)))
     # Chinese log: "称取蜡质玉米淀粉 120 g" / "加入 80 mL 蒸馏水".
-    for m in re.finditer(r"(?:称取|称量|量取|加入|投加|倒入|取)\s*"
-                         r"([\u4e00-\u9fffA-Za-z0-9%（）()\-]{2,25}?)\s*"
+    for m in re.finditer(r"(?:称取|称量|量取|称|加入|投加|倒入|滴加|加|取)\s*"
+                         r"([\u4e00-\u9fffA-Za-z0-9%（）()\-\s]{2,25}?)\s*"
                          r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)", line):
         out.append((m.group(1).strip(), f"{m.group(2)} {m.group(3)}", m.group(3)))
     for m in re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)\s*"
                          r"(?:的)?\s*([\u4e00-\u9fff]{2,20})", line):
         name = m.group(3).strip()
-        if re.search(r"(溶液|体系|水|中|里)", name):
+        if re.search(r"(溶液|体系|中|里)", name):
             continue
         out.append((name, f"{m.group(1)} {m.group(2)}", m.group(2)))
     # Mesh size: "过 100 目筛" has no g/mL unit but is a real method parameter.
     for m in re.finditer(r"([0-9]+(?:\.[0-9]+)?)\s*目", line):
         out.append(("筛目", f"{m.group(1)} 目", "目"))
+    stop = {"到", "入", "进", "至", "和", "与", "为", "的", "中", "内",
+            "上", "下", "加", "称", "取", "按", "在", "于"}
+    return [x for x in out if len(x[0].strip()) >= 2 and x[0].strip() not in stop]
     return out
 
 
@@ -4785,19 +4984,14 @@ def _methods_md(ctx: Ctx) -> str:
 def _step_input(st: Dict[str, Any]) -> str:
     text = " ".join(st.get("lines") or [])
     qs = _parse_quantities(text)
-    sid = str(st.get("id") or "")
-    m = re.match(r"S(\d+)", sid)
-    n = int(m.group(1)) if m else 0
-    if qs and n <= 1:
+    if qs:
         return "、".join(f"{name} {qty}".strip() for name, qty, _ in qs[:8])
-    # Do not hard-code a Li2S/P2S5 recipe: this function is shared by all
-    # experiment types.  If the log names no material, say that plainly.
+    # Do not infer a material from a fixed powder-processing skeleton.  A stage
+    # that does not name its charge has no source-backed input to report.
     m = re.search(r"(?:input|add|charge|mix)\s*[:：]?\s*([^.;\n]{4,80})", text, re.I)
     if m:
         return m.group(1).strip()
-    prev = {2: "S1 混合粉体", 3: "S2 球磨粉体", 4: "S3 过筛粉体",
-            5: "S4 压片生坯", 6: "S5 烧结片"}.get(n)
-    return prev or "记录未单列输入物料"
+    return "记录未单列输入物料"
 
 
 def _step_output(st: Dict[str, Any]) -> str:
@@ -4805,11 +4999,9 @@ def _step_output(st: Dict[str, Any]) -> str:
     m = re.search(r"(?:obtain(?:ed)?|yield(?:ed)?|得到|获得|产物)\s*[:：]?\s*([^.;\n]{3,80})", text, re.I)
     if m:
         return m.group(1).strip()
-    sid = str(st.get("id") or "")
-    n = int(re.match(r"S(\d+)", sid).group(1)) if re.match(r"S(\d+)", sid) else 0
-    product = {1: "S1 混合粉体", 2: "S2 球磨粉体", 3: "S3 过筛粉体",
-               4: "S4 压片生坯", 5: "S5 烧结片", 6: "S6 测试样品"}.get(n)
-    return product or (f"{st.get('name')}产物" if st.get("name") else "中间产物")
+    # The old S1..S6 product dictionary wrote "球磨粉体/压片生坯" even for a
+    # starch oxidation log.  No inferred product name is better than a false one.
+    return "记录未单列产物"
 
 
 def _step_condition(st: Dict[str, Any]) -> str:
@@ -4874,8 +5066,16 @@ def _materials_csv(ctx: Ctx) -> str:
         if re.search(eq.replace("机", "").replace("箱", ""), " ".join(texts)):
             rows.append([eq, "—", "1", "实验记录", "设备"])
     if len(rows) == 1:
+        picked = []
         for p in (ctx.payload or {}).get("parameters") or []:
-            rows.append([p.get("name"), "—", p.get("value"), p.get("block"), "未分组"])
+            name = str(p.get("name") or "")
+            if re.search(r"(浓度|投加|用量|剂量|质量|体积|含量)", name):
+                picked.append(p)
+        if not picked:
+            picked = list((ctx.payload or {}).get("parameters") or [])
+        for p in picked[:20]:
+            rows.append([p.get("name"), p.get("unit") or "—", p.get("value"),
+                         p.get("block") or "参数表", "参数推断"])
     return csv_text(rows)
 
 

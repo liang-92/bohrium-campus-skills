@@ -276,6 +276,14 @@ def main(argv: List[str] | None = None) -> int:
         payload, evidence, uncertainty, status, notes = compose_all.build(
             args.profile, doc, doc.get("case") or {}, doc.get("task") or "", out_dir=args.out)
         say(f"compose ok: status={status} payload_keys={list(payload)[:8]} evidence={len(evidence)}")
+        # build_parse merges cross-page continuation rows into d["tables"] after
+        # the first doc.json write.  Persist that enriched document, otherwise
+        # doc.json still reports the page-2 fragment (n_rows=3) while result.json
+        # already has the full six rows.
+        with open(os.path.join(args.out, "doc.json"), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, indent=1)
+        with open(os.path.join(args.out, "doc.md"), "w", encoding="utf-8") as fh:
+            fh.write(pk_doc.to_markdown(doc, max_blocks=args.max_blocks))
     except Exception as exc:
         status = "partial"
         notes.append(f"composer failed: {type(exc).__name__}: {exc}")
@@ -425,6 +433,11 @@ def main(argv: List[str] | None = None) -> int:
                 "required_files could not all be written; see run.log")
             log.append(traceback.format_exc())
             say(f"deliverable error: {exc}")
+
+    # KG edges already carry their source sentence; promote them into the
+    # result-level evidence registry so every edge has a block anchor.
+    if args.profile == "kg":
+        evidence.extend(pk_deliver.kg_edge_evidence(payload))
 
     quality_issues = pk_quality.issues(
         args.profile, doc, payload, args.out, required, files)

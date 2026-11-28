@@ -1228,6 +1228,14 @@ REF_LINE = re.compile(
 def _mathy(text: str) -> bool:
     if len(text) < 3 or len(text) > 400:
         return False
+    # A method sentence with dimensions and units ("试样尺寸 150 mm × 75 mm，
+    # 固化温度 80 ℃") has a high symbol ratio but no mathematical relation.
+    # Two or more CJK content words and no assignment/relation operator means
+    # this is prose, not a display equation.
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
+    if cjk >= 4 and not re.search(r"(?:=|≈|≤|≥|→|\\frac|\\sum|\\int|\^|_)", text) \
+            and not (EQ_NUMBER.search(text) or EQ_LEAD.match(text)):
+        return False
     # A reference entry is full of digits, slashes and dashes and clears every
     # symbol-ratio test below: "1715-1725. doi:10.18653/v1/P16-1162" was shipped
     # as equation (2) of a paper that has one equation.

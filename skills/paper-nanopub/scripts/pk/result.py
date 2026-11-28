@@ -556,6 +556,10 @@ def validate_result(result: Dict[str, Any] | str, doc: Dict[str, Any] | None = N
                     value.get("method") == "unsupported" and "value" in value
                 if unsupported:
                     value = value["value"]
+                if isinstance(value, str) and (
+                        "method: unsupported" in value
+                        or "no slice of this skill answers this field" in value):
+                    problems.append(f"output_contract.{f.name} is an unsupported placeholder")
                 if not _matches_declared_type(value, f.kind):
                     problems.append(f"output_contract.{f.name} does not match declared type "
                                     f"{f.kind}: {type(value).__name__}")

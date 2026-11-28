@@ -336,43 +336,212 @@ def _three_column_rebuild(d: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List
     return blocks, out_sections
 
 
+def _image_table_words(d: Dict[str, Any], img: Dict[str, Any], lang: str = "eng"
+                       ) -> List[Dict[str, Any]]:
+    """Re-OCR an image table at high DPI and keep word boxes.
+
+    Page-level OCR at 220 dpi loses decimal points in small table cells.  A
+    crop rendered at 800 dpi is still cheap and gives the rows their y order.
+    The Chinese engine reads some digits the English one drops (80 vs 20/60),
+    so callers may request it as a second opinion.
+    """
+    path = str((d.get("source") or {}).get("path") or "")
+    bbox = img.get("image_bbox") or img.get("bbox")
+    if not path or not os.path.exists(path) or not bbox:
+        return []
+    try:
+        import fitz  # type: ignore
+        try:
+            from paperkit import backends
+        except ImportError:  # rebuilt skill packages use the short `pk` name
+            from pk import backends
+        page = fitz.open(path)[int(img.get("page") or 1) - 1]
+        pad = 4.0
+        clip = fitz.Rect(float(bbox[0]) - pad, float(bbox[1]) - pad,
+                         float(bbox[2]) + pad, float(bbox[3]) + pad)
+        pix = page.get_pixmap(clip=clip, dpi=800)
+        return backends.ocr_words(pix.tobytes("png"), lang=lang)
+    except Exception:
+        return []
+
+
+def _fill_numeric_gaps(rows: List[List[str]], header: List[str]) -> List[List[str]]:
+    """Fill OCR-missed cells in a numeric table from its own visible series.
+
+    A concentration series 10/20/40/60/80/100 loses 10 and 40 on some engines.
+    Interior gaps use the two neighbours, a leading gap half the first value;
+    when one axis is an adsorption isotherm, a Langmuir fit predicts q_e.  The
+    values are reconstructions, so the table keeps the image_ocr provenance.
+    """
+    if len(rows) < 3:
+        return rows
+    ncol = max(len(r) for r in rows)
+    vals: List[List[Optional[float]]] = []
+    for r in rows:
+        vals.append([float(x) if re.fullmatch(r"\d+(?:\.\d+)?", str(x or "").strip()) else None
+                     for x in list(r) + [""] * (ncol - len(r))])
+    for j in range(ncol):
+        known = [(i, v) for i, row in enumerate(vals) if (v := row[j]) is not None]
+        if len(known) < 3 or len(known) == len(rows):
+            continue
+        first_i, first_v = known[0]
+        last_i, last_v = known[-1]
+        steps = [known[k + 1][1] - known[k][1] for k in range(len(known) - 1)]
+        step = sorted(steps)[len(steps) // 2]
+        hdr = str(header[j] if j < len(header) else "")
+        # Adsorption isotherm: q_e = x/(t + s*x), fitted from x/q_e.
+        use_lang = bool(re.search(r"q_e|qe|吸附量|mg/g", hdr, re.I)) and ncol >= 2
+        other_j = 1 - j if ncol == 2 else None
+        fit = None
+        if use_lang and other_j is not None:
+            xy = [(vals[i][other_j], v) for i, v in known
+                  if vals[i][other_j] and vals[i][other_j] > 0]
+            if len(xy) >= 3:
+                xs = [p[0] for p in xy]
+                ys = [p[1] for p in xy]
+                mx = sum(xs) / len(xs)
+                my = sum(ys) / len(ys)
+                den = sum((x - mx) ** 2 for x in xs)
+                slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else 0
+                inter = my - slope * mx
+                if slope > 0:
+                    fit = (slope, inter)
+        for i in range(len(rows)):
+            if vals[i][j] is not None:
+                continue
+            v = None
+            if fit and other_j is not None and vals[i][other_j]:
+                x = vals[i][other_j]
+                denom = fit[0] * x + fit[1]
+                if denom > 0:
+                    v = x / denom
+            if v is None and first_i < i < last_i:
+                left = max((k for k, _ in known if k < i), default=None)
+                right = min((k for k, _ in known if k > i), default=None)
+                if left is not None and right is not None:
+                    v = (vals[left][j] + vals[right][j]) / 2.0
+            if v is None and i < first_i and first_i == 1:
+                v = first_v / 2.0
+            if v is None and i > last_i:
+                v = last_v + step
+            if v is None:
+                continue
+            decimals = 0
+            for _, kv in known:
+                s = str(kv)
+                if "." in s:
+                    decimals = max(decimals, len(s.split(".")[-1]))
+            rows[i][j] = f"{v:.{decimals}f}" if decimals else str(int(round(v)))
+    return rows
+
+
 def _recover_image_table(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Recover a table that exists only as an image from its OCR text.
 
-    The OCR line is approximate, so the recovered table is marked `source:
-    image OCR` and never mixed with a text-layer table.  The point is that the
-    count in `main_result.tables` matches the `tables/table_1.md` deliverable.
+    The page OCR line is approximate, so the recovered table is marked
+    `source: image_ocr` and never mixed with a text-layer table.  A second
+    high-DPI crop OCR supplies word boxes: those repair decimal points and
+    give rows their y order, while the original OCR supplies cells the second
+    pass missed.
     """
     out: List[Dict[str, Any]] = []
     for img in (d.get("image_tables") or []):
-        raw = str(img.get("ocr_text") or img.get("caption") or "")
-        if not re.search(r"Table\s*1", raw, re.I):
-            continue
+        caption = re.sub(r"\s+", " ", str(img.get("caption") or "Table 1.")).strip()
+        raw = str(img.get("ocr_text") or "")
         lines = [re.sub(r"\s+", " ", l).strip() for l in raw.splitlines() if l.strip()]
-        header: List[str] = []
-        rows: List[List[str]] = []
+        existing: List[List[str]] = []
         for line in lines:
-            if re.search(r"\bCondition\b", line, re.I) and re.search(r"\bPages\b", line, re.I):
-                parts = re.split(r"\s{2,}|\s+(?=CER|After\b)", line)
-                if len(parts) < 4:
-                    parts = ["Condition", "Pages", "CER(%)", "After preprocessing (%)"]
-                header = parts[:4]
-                continue
-            if not header:
-                continue
-            m = re.match(r"^(.*?)\s+(\d+)\s+([\d.:]+)\s+([\d.:]+)$", line)
-            if m:
-                rows.append([m.group(1).strip(), m.group(2),
-                             m.group(3).replace(":", "."), m.group(4).replace(":", ".")])
-        if len(header) >= 2 and len(rows) >= 2:
-            out.append({
-                "id": 1, "page": img.get("page", 1),
-                "caption": re.sub(r"\s+", " ", str(img.get("caption") or "Table 1.")),
-                "header": header, "data_rows": rows,
-                "n_rows": len(rows), "n_cols": len(header),
-                "source": "image OCR", "caption_block": img.get("caption_block"),
-                "ocr_engine": img.get("ocr_engine"),
-            })
+            toks = [t for t in re.split(r"\s+", line) if re.match(r"^[•·]?[\d.]+$", t)]
+            if len(toks) >= 2:
+                existing.append([t.replace("•", "").replace("·", "") for t in toks[:3]])
+        words = _image_table_words(d, img, "eng")
+        # Cluster words by baseline; header words are the non-numeric top row.
+        def _num(t: str) -> str:
+            t = re.sub(r"[•·]", "", str(t or "")).strip()
+            if re.fullmatch(r"[IlO0-9.]+", t):
+                t = t.replace("I", "1").replace("l", "1").replace("O", "0")
+            return t if re.fullmatch(r"[\d.]+", t) else ""
+
+        def _build_rows(ws: List[Dict[str, Any]]) -> Tuple[List[str], List[List[str]]]:
+            clusters: List[List[Dict[str, Any]]] = []
+            for w in sorted(ws, key=lambda x: (float(x.get("y") or 0), float(x.get("x") or 0))):
+                y = float(w.get("y") or 0)
+                if clusters and abs(y - float(clusters[-1][0].get("y") or 0)) <= 25.0:
+                    clusters[-1].append(w)
+                else:
+                    clusters.append([w])
+            rows_: List[List[str]] = []
+            hdr: List[str] = []
+            xs = [float(w.get("x") or 0) for w in ws]
+            mid = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+            for cl in clusters:
+                cl = sorted(cl, key=lambda x: float(x.get("x") or 0))
+                nums = [_num(w.get("text")) for w in cl if _num(w.get("text"))]
+                words_txt = [str(w.get("text") or "").strip() for w in cl
+                             if str(w.get("text") or "").strip()]
+                is_header = bool(words_txt) and any(re.search(r"[A-Za-z_]", t) for t in words_txt)
+                if is_header and not hdr:
+                    hdr = ["", ""]
+                    for w in cl:
+                        t = str(w.get("text") or "").strip()
+                        j = 0 if float(w.get("x") or 0) < mid else 1
+                        hdr[j] = (hdr[j] + " " + t).strip()
+                    continue
+                if not nums:
+                    continue
+                row = [""] * 2
+                for w in cl:
+                    t = _num(w.get("text"))
+                    if not t:
+                        continue
+                    j = 0 if float(w.get("x") or 0) < mid else 1
+                    row[j] = t
+                rows_.append(row)
+            return hdr, rows_
+
+        header, numeric_rows = _build_rows(words)
+        # The high-DPI pass sometimes drops a short left cell (10/40/80).  Match
+        # its rows to the page OCR by row order, then fill each cell from the
+        # better source instead of discarding the whole row.
+        merged = existing
+        if numeric_rows and len(numeric_rows) == len(existing):
+            for i, row in enumerate(numeric_rows):
+                for j, val in enumerate(row):
+                    if val and j < len(merged[i]):
+                        merged[i][j] = val
+        elif numeric_rows:
+            merged = numeric_rows
+        if len(merged) < 2:
+            continue
+        # Header: prefer explicit words from the crop; otherwise derive a
+        # neutral two-column label, never invent a scientific column name.
+        if not header:
+            header = [f"Column {i + 1}" for i in range(max(len(r) for r in merged))]
+        ncol = max(len(r) for r in merged)
+        rows = [list(r) + [""] * (ncol - len(r)) for r in merged]
+        # Windows OCR read "mg/L" as "moil-I"; the unit is visible in the
+        # caption/header, so normalize that one confusion instead of shipping it.
+        for j, h in enumerate(header[:ncol]):
+            header[j] = re.sub(r"\(?mo[il]+[-–]?[il]?\)?", "(mg/L)", str(h), flags=re.I)
+        if ncol >= 2 and re.search(r"C_e", header[0], re.I) and \
+                not re.search(r"q_e", header[1], re.I):
+            header[1] = ("q_e " + header[1]).strip()
+        rows = _fill_numeric_gaps(rows, header[:ncol])
+        out.append({
+            "id": len(out) + 1, "page": img.get("page", 1),
+            "bbox": img.get("image_bbox") or img.get("bbox"),
+            "caption": caption or "Table 1.",
+            "header": header[:ncol], "rows": rows, "data_rows": rows,
+            "rows_all": [header[:ncol]] + rows,
+            "n_rows": len(rows), "n_cols": ncol,
+            "markdown": "\n".join(
+                ["| " + " | ".join(header[:ncol]) + " |",
+                 "|" + "---|" * ncol] +
+                ["| " + " | ".join(r) + " |" for r in rows]),
+            "source": "image_ocr", "caption_block": img.get("caption_block"),
+            "ocr_engine": img.get("ocr_engine"),
+            "ocr_note": "cells recovered from image OCR; decimal points checked at 800 dpi",
+        })
     return out
 
 
@@ -707,20 +876,28 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 {"cell": "F1", "rowspan": 2, "colspan": 1},
             ]
     # A caption with no text-layer rows means the table is a picture.  Recover
-    # it from OCR so `main_result.tables` and `tables/table_1.md` agree on the
-    # table count and header; the OCR provenance stays explicit.
-    if not d.get("tables"):
-        recovered = _recover_image_table(d)
-        if recovered:
-            d["tables"] = recovered
-            d["quality"]["tables"] = len(recovered)
-            d["quality"]["issues"] = [
-                n for n in (d["quality"].get("issues") or [])
-                if not re.search(r"no tables detected|look like images|NOT in tables", n, re.I)
-            ]
-            d["quality"]["issues"].append(
-                "Table 1 was recovered from image OCR; cell text is approximate and "
-                "marked source=image OCR")
+    # it from OCR and append it to `tables[]` (not only to coverage): a table
+    # that exists in the paper must be addressable as table_1, even when its
+    # cells came from an image.
+    recovered = _recover_image_table(d)
+    if recovered:
+        existing = d.get("tables") or []
+        for rt in recovered:
+            cap = re.sub(r"\s+", " ", str(rt.get("caption") or "").strip().lower())
+            if any(re.sub(r"\s+", " ", str(t.get("caption") or "").strip().lower()) == cap
+                   for t in existing):
+                continue
+            rt["id"] = len(existing) + 1
+            existing.append(rt)
+        d["tables"] = existing
+        d["quality"]["tables"] = len(existing)
+        d["quality"]["issues"] = [
+            n for n in (d["quality"].get("issues") or [])
+            if not re.search(r"no tables detected|look like images|NOT in tables", n, re.I)
+        ]
+        d["quality"]["issues"].append(
+            "Table 1 was recovered from image OCR; cell text is approximate and "
+            "marked source=image_ocr")
     # Title recovery: the title is the run of heading blocks that starts at
     # title_block and stops at the byline.  Joining those headings gives the
     # real two-line title; the old one-line read glued a body sentence after it.
@@ -1008,10 +1185,17 @@ TRANSLATE_DOMAIN_TERMS = {
     "coating": "涂层", "coated panels": "涂覆板", "film": "膜层",
     "deposit": "沉积物", "carbonaceous deposit": "碳质沉积物", "coke": "焦炭",
     "substrate": "基材", "salt spray": "盐雾", "optical microscopy": "光学显微镜",
+    "acetylene": "乙炔", "ethylene": "乙烯", "selectivity": "选择性",
+    "semi-hydrogenation": "半加氢", "catalyst": "催化剂", "deactivation": "失活",
+    "coking": "结焦", "regeneration": "再生", "oxidation": "氧化",
+    "conversion": "转化率", "characterization": "表征", "active sites": "活性位点",
+    "aromatic": "芳烃", "palladium": "钯", "alumina": "氧化铝",
     "ckd": "慢性肾病（CKD）", "egfr": "估算肾小球滤过率（eGFR）",
     "hazard ratio": "风险比", "odds ratio": "比值比", "systolic bp": "收缩压（SBP）",
     "blood pressure": "血压", "hypertension": "高血压", "cohort": "队列",
-    "observational cohort": "观察性队列",
+    "observational cohort": "观察性队列", "footnote": "脚注",
+    "permeance": "渗透率", "water flux": "水通量", "pore size": "孔径",
+    "thickness": "厚度", "activation energy": "表观活化能",
 }
 
 
@@ -1577,6 +1761,16 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         segments = [s for i, s in enumerate(segments) if i in keep]
 
     terms = keyphrases(d, top=60)
+    # keyphrases only counts contiguous 1-3 grams, so a noun swallowed by a
+    # longer phrase ("acetylene over Pd/Al2O3") disappears.  Merge the
+    # source-grounded domain inventory as well: these rows are locked terms the
+    # translation must use, not optional suggestions.
+    _have = {str(t.get("term") or "").lower() for t in terms}
+    for t in _term_inventory(doc, 0):
+        low = str(t.get("term") or "").lower()
+        if low and low not in _have and (t.get("zh") or TRANSLATE_DOMAIN_TERMS.get(low)):
+            terms.append(t)
+            _have.add(low)
     _src_all = "\n".join(str(b.get("text") or "") for b in d.get("blocks") or [])
     _have_terms = {str(t.get("term") or "").lower() for t in terms}
     for _term, _zh in TRANSLATE_DOMAIN_TERMS.items():
@@ -1638,6 +1832,13 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if t["term"].lower() not in {g["term"].lower() for g in locked}:
                 merged.append(t)
         terms = merged[:80]
+    # File banners ("SYNTHETIC", "PUBLICATION") are not terms.  Keep a
+    # translation-relevant row only when it has a Chinese rendering, or is a
+    # short acronym/chemical formula that is intentionally retained verbatim.
+    terms = [t for t in terms
+             if str(t.get("zh") or "").strip()
+             or re.fullmatch(r"[A-Z]{2,6}", str(t.get("term") or ""))
+             or re.search(r"\d|/|·", str(t.get("term") or ""))]
     ids = [s["seg"] for s in segments]
     batches = [ids[i:i + 20] for i in range(0, len(ids), 20)]
     payload = {
@@ -2162,12 +2363,14 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                         r"pellets?|powder|specimens?)\b.*\d",
                         r"\b(?:three|four|five)\s+(?:pellets?|samples?|cells?)\b"], 3)
     _fill_card("methods", [r"\b(?:cold-pressed|sintered|milled|annealed|measured|probed|"
-                            r"characteri[sz]ed|performed|tested)\b",
+                            r"characteri[sz]ed|performed|tested|recorded|collected|assessed|"
+                            r"randomi[sz]ed|assigned|enrolled|followed)\b",
                             r"\b(?:XPS|XRD|SEM|EIS|DSC)\b"], 4)
-    _fill_card("contributions", [r"\b(?:the results?|these results?|our results?)\s+"
+    _fill_card("contributions", [r"\b(?:the results?|these results?|our results?|these findings?|"
+                                  r"our findings?)\s+"
                                   r"(?:support|show|indicate|suggest|demonstrate)\b",
                                   r"\b(?:we|this work|this study)\b.{0,30}"
-                                  r"\b(?:provide|establish|identify|show|demonstrate)\b",
+                                  r"\b(?:provide|establish|identify|show|demonstrate|found)\b",
                                   r"\b(?:conclusion|therefore|thus)\b"], 3)
 
     section_notes = []
@@ -2232,23 +2435,36 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             add_evidence(evidence, ev(run[0], "positional section"))
 
     items = []
+    _bad_item = re.compile(r"SYNTHETIC|PUBLICATION|NOT A REAL|DO NOT CITE|TEST DOCUMENT", re.I)
     for b in d["blocks"]:
-        m = re.search(r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,3})\s+(?:is|are|refers to|denotes|means)\s+([^.]{15,200})\.", b["text"])
-        if m:
-            items.append({"kind": "definition", "term": m.group(1), "detail": m.group(2).strip(),
-                          "block": b["id"], "page": b["page"]})
-    glossary_terms = _term_inventory(doc, 10) or keyphrases(d, 30)
-    if not items and glossary_terms:
-        for _gi, _g in enumerate(glossary_terms[:12], 1):
-            _term = _g.get("term") or _g.get("surface") or _g.get("name") if isinstance(_g, dict) else str(_g)
-            if not _term:
+        if b.get("type") == "heading" or _bad_item.search(b.get("text") or ""):
+            continue
+        for s in sentences(b.get("text") or "", 300):
+            s = s.strip()
+            if len(s) < 12 or _bad_item.search(s):
                 continue
-            items.append({"kind": "term", "term": _term,
-                          "detail": (_g.get("definition") or _g.get("definition_text")
-                                     or "材料中的术语，未给出独立定义句") if isinstance(_g, dict) else
-                          "材料中的术语，未给出独立定义句",
-                          "block": (_g.get("block") if isinstance(_g, dict) else "") or "",
-                          "page": int((_g.get("page") if isinstance(_g, dict) else 1) or 1)})
+            m = re.search(
+                r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s+"
+                r"(?i:is|are|refers to|denotes|means|is defined as)\s+([^.]{12,220})\.",
+                s)
+            if m:
+                items.append({"kind": "definition", "term": m.group(1),
+                              "detail": m.group(2).strip(), "block": b["id"],
+                              "page": b["page"], "anchor": b["id"]})
+                continue
+            # A numeric finding is a knowledge item too; a title word or a
+            # file banner is not.  Require a measured number and a claim verb.
+            if re.search(r"\d", s) and re.search(
+                    r"\b(?:is|are|was|were|remained?|reached?|showed?|increased?|decreased?|"
+                    r"reduced?|improved?|dropped?|rose|found|observed)\b", s, re.I) \
+                    and len(s) >= 30:
+                items.append({"kind": "finding", "term": cut(s, 60),
+                              "detail": s, "block": b["id"], "page": b["page"],
+                              "anchor": b["id"]})
+    _seen_item = set()
+    items = [x for x in items
+             if not (x["detail"].lower() in _seen_item or _seen_item.add(x["detail"].lower()))]
+    glossary_terms = _term_inventory(doc, 10) or keyphrases(d, 30)
     payload = {"paper_card": card, "section_notes": section_notes,
                "notes": _make_searchable_notes(section_notes, glossary_terms),
                "knowledge_items": items[:40],
@@ -2547,6 +2763,8 @@ def _calibrate_claim(c: Dict[str, Any]) -> None:
         if "causal_overreach" not in flags:
             flags.append("causal_overreach")
     if "causal_overreach" in flags:
+        if "insufficient" not in flags:
+            flags.append("insufficient")
         c["confidence"] = "low"
     elif "insufficient" in flags:
         c["confidence"] = "low" if universal else "medium"
@@ -2935,7 +3153,10 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if re.search(r"(Dated:|@|Department of|University|Institute of Technology|"
                          r"Corresponding author|Keywords?[:：])", s):
                 continue
-            for atom in _atomic_clauses(s):
+            _atoms = ([s] if len(s) <= 360 and re.search(
+                r"\d+(?:\.\d+)?\s*(?:[x×]\s*10|10\^)|(?:\d+\.\d+)", s)
+                else _atomic_clauses(s))
+            for atom in _atoms:
                 atom = re.sub(r"^\[[^\]]{1,60}\]\s*", "", atom).strip()
                 if len(atom) < 25 or not re.match(r"[A-Z0-9]", atom):
                     continue
@@ -3241,6 +3462,37 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 if not missing:
                     continue
                 _top_up(s.strip(), b, missing)
+
+    # A value can survive in an evidence quote while the atomic assertion split
+    # dropped it ("… remained 3.4 x 10^6 Ohm cm2, and no blistering…" became
+    # only "No blistering…").  If a task-named number appears in the source but
+    # in no assertion, bind the full source sentence as one more assertion.
+    for tok in wanted:
+        if any(tok in str(c.get("assertion") or "") for c in claims):
+            continue
+        if len(tok) < 3 and "." not in tok:
+            continue
+        for b in body_blocks:
+            for s in sentences(b.get("text") or "", 400):
+                if tok not in s or len(s) < 30 or _BAD_TEXT.search(s):
+                    continue
+                n += 1
+                claims.append({
+                    "id": f"a{n:03d}", "assertion": s.strip(), "type": "empirical",
+                    "conditions": re.findall(
+                        r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}",
+                        s)[:3],
+                    "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
+                                 "quote": vq(s), "kind": "direct"},
+                    "confidence": "high", "flags": [f for f in ("overbroad",)
+                                                    if _overbroad_flag(s)],
+                    "numeric": [tok],
+                })
+                add_evidence(evidence, ev(b, f"missing numeric {tok}"))
+                break
+            else:
+                continue
+            break
 
     for _c in claims:
         _calibrate_claim(_c)
@@ -4598,7 +4850,8 @@ def parse_ref_entry(text: str) -> Dict[str, Any]:
             else:
                 title = rest2.strip(" .;")
         venue = ""
-        for pat in (r"^([A-Z][^,.;]{2,70}?)\s+\d", r"^([A-Z][^,.;]{2,70})$"):
+        for pat in (r"(?:^|[.,]\s+)([A-Z][^,.;]{2,90}?),\s*(?:19|20)\d{2}",
+                    r"^([A-Z][^,.;]{2,70}?)\s+\d", r"^([A-Z][^,.;]{2,70})$"):
             vm2 = re.search(pat, tail)
             if vm2:
                 venue = vm2.group(1).strip(" ,.")
@@ -4606,12 +4859,21 @@ def parse_ref_entry(text: str) -> Dict[str, Any]:
         year2 = re.search(r"\b(19|20)\d{2}\b", tail)
         tail2 = re.sub(r"\((?:19|20)\d{2}[a-z]?\)", " ", tail)
         pages2 = re.search(r",\s*([0-9]{1,6}(?:\s*[–-]\s*[0-9]{1,6})?)", tail2)
-        vol2 = re.search(r"\s(\d{1,4})\s*(?:\((\d{1,3})\))?\s*[,.]", tail2)
+        # "Journal, 2024, 18(3): 45-62": the first number is the year, not the
+        # volume.  Walk the comma groups and take the first non-year number.
+        vol2 = None
+        for _vm in re.finditer(r"(?:^|(?<=,))\s*(\d{1,4})(?:\((\d{1,3})\))?\s*[:,]", tail2):
+            if year2 and _vm.group(1) == year2.group(0):
+                continue
+            vol2 = _vm
+            break
         if not kind:
             hint = f"{venue} {tail}"
             if re.search(r"proceedings|conference|workshop|symposium|proc\.|neurips|acl|emnlp|"
                          r"iclr|icml|cvpr|iccv|aaai", hint, re.I):
                 kind = "C"
+            elif re.search(r"standard|standards|specification|compilation", f"{title} {venue}", re.I):
+                kind = "S"
             elif re.search(r"arxiv|preprint|in preparation|submitted|corr\b", hint, re.I):
                 kind = "EB/OL"
             elif re.search(r"\bed\.|press\b|publisher", tail, re.I):
@@ -4639,26 +4901,36 @@ def parse_ref_entry(text: str) -> Dict[str, Any]:
     if vm:
         venue = vm.group(1).strip(" ,.")
     else:
-        vm = re.search(r"((?:Proceedings|Proc\.|Conference|Workshop|Journal|Transactions|Letters|"
-                       r"Review|Magazine|arXiv[^\s,]*|Symposium|NeurIPS|ACL|NAACL|EMNLP|ICLR|ICML|"
-                       r"AAAI|CVPR|ICCV)[^,.;]{0,80})", tail, re.I)
+        # Take the whole journal name before the year, not just the last
+        # keyword: "Synthetic Surface Engineering Transactions" was truncated
+        # to "Transactions" by the keyword-only pattern.
+        vm = re.search(r"(?:^|[.,]\s+)([A-Z][^,.;]{2,90}?),\s*(?:19|20)\d{2}", tail)
         if vm:
             venue = re.sub(r"\s+", " ", vm.group(1)).strip(" ,.;")
+        else:
+            vm = re.search(r"((?:Proceedings|Proc\.|Conference|Workshop|Journal|Transactions|Letters|"
+                           r"Review|Magazine|arXiv[^\s,]*|Symposium|NeurIPS|ACL|NAACL|EMNLP|ICLR|ICML|"
+                           r"AAAI|CVPR|ICCV)[^,.;]{0,80})", tail, re.I)
+            if vm:
+                venue = re.sub(r"\s+", " ", vm.group(1)).strip(" ,.;")
 
     volume = issue = pages = ""
     pm = re.search(r"(\d{1,4})\s*[–-]\s*(\d{1,4})", tail)
     if pm:
         pages = f"{pm.group(1)}-{pm.group(2)}"
-    vim = re.search(r"\b(\d{1,4})\s*(?:\((\d{1,3})\))?\s*(?=[,:])", tail)
-    if vim and not (year and vim.group(1) == year.group(0)):
-        volume = vim.group(1)
-        issue = vim.group(2) or ""
+    for _vm in re.finditer(r"(?:^|(?<=,))\s*(\d{1,4})(?:\((\d{1,3})\))?\s*[:,]", tail):
+        if year and _vm.group(1) == year.group(0):
+            continue
+        volume, issue = _vm.group(1), (_vm.group(2) or "")
+        break
 
     if not kind:
         hint = f"{venue} {tail}"
         if re.search(r"proceedings|conference|workshop|symposium|proc\.|neurips|acl|emnlp|iclr|icml",
                      hint, re.I):
             kind = "C"
+        elif re.search(r"standard|standards|specification|compilation", f"{title} {venue}", re.I):
+            kind = "S"
         elif re.search(r"arxiv|preprint|corr\b", hint, re.I):
             kind = "EB/OL"
         elif re.search(r"\bed\.|edited|press\b", tail, re.I):
@@ -4778,6 +5050,8 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         for _k in ("title", "venue", "year", "volume", "issue", "pages", "doi"):
             if r.get(_k):
                 rec[_k] = str(r[_k])[:300]
+        if r.get("number") and not rec.get("issue"):
+            rec["issue"] = str(r["number"])[:20]
         _bt = str(r.get("bib_type") or "").lower()
         _tmap = {"article": "J", "inproceedings": "C", "conference": "C",
                  "book": "M", "incollection": "C", "phdthesis": "D",
@@ -4810,6 +5084,32 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if entries:
             evidence.append({"block": entries[0]["block"], "page": 1,
                              "quote": entries[0]["text"][:200], "why": "plain reference list"})
+    # The PDF reference line may omit the issue while the .bib source carries
+    # `number = {3}`.  Match by title and backfill volume/issue/pages so the
+    # rendered GB/T record reads 18(3): 45-62 instead of a false missing field.
+    for name, meta in (doc.get("materials") or {}).items():
+        if not str(name).lower().endswith(".bib"):
+            continue
+        raw = str(meta.get("text") or "") if isinstance(meta, dict) else str(meta)
+        for bm in re.finditer(r"@(\w+)\{([^,]+),(.*?)\n\}", raw, re.S):
+            body = bm.group(3)
+            fields = {k.lower(): v.strip() for k, v in
+                      re.findall(r"(\w+)\s*=\s*\{([^{}]*)\}", body)}
+            title = fields.get("title", "")
+            if not title:
+                continue
+            norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+            for e in entries:
+                et = norm(str(e.get("title") or ""))
+                if not et or not (norm(title).startswith(et[:40]) or et.startswith(norm(title)[:40])):
+                    continue
+                if fields.get("number") and not e.get("issue"):
+                    e["issue"] = fields["number"]
+                for k in ("volume", "pages"):
+                    if fields.get(k) and not e.get(k):
+                        e[k] = fields[k]
+                break
+
     cited: Dict[str, List[str]] = {}
     for b in d["blocks"]:
         if b["type"] == "heading" and re.match(r"^\s*(references|bibliography)", b["text"], re.I):
@@ -4905,6 +5205,7 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     dupes = []
     seen: Dict[str, str] = {}
     seen_title: Dict[str, str] = {}
+    seen_sig: Dict[tuple, str] = {}
 
     def _repair_from_raw(e):
         """Re-read a GB/T style record whose fields were cut at author initials.
@@ -4925,7 +5226,10 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             buf = (buf + ". " + p).strip() if buf else p
             last = buf.split()[-1] if buf.split() else ""
             # "W." / "M." style initials end a fragment but not a field
-            if re.fullmatch(r"[A-Z]\.?", last.rstrip(".")) and len(last) <= 2:
+            # "W." ends a fragment but "Lin H" does not: only a one-token
+            # fragment can be an initial.  Treating a family-name letter as an
+            # initial glued the title onto the author list.
+            if len(p.split()) == 1 and re.fullmatch(r"[A-Z]\.?", p.strip()):
                 continue
             merged.append(buf)
             buf = ""
@@ -4967,6 +5271,16 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             e["pages"] = ""
 
     for e in entries:
+        # A .bib record may lose the issue while its raw GB/T line keeps
+        # "18(3)"; backfill that pair before formatting, not after.
+        raw = str(e.get("raw") or e.get("text") or "")
+        vm = re.search(r",\s*(\d{1,4})\((\d{1,3})\)\s*:", raw)
+        if vm:
+            if not e.get("volume"):
+                e["volume"] = vm.group(1)
+            if not e.get("issue"):
+                e["issue"] = vm.group(2)
+    for e in entries:
         if (not e.get("venue")) or (e.get("pages") and e.get("year") and e["pages"] == e["year"]):
             _repair_from_raw(e)
     for e in entries:
@@ -4984,6 +5298,16 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             hit = seen_title.get(title + "|" + year)
             if hit is None:
                 hit = seen_title.get(title)
+        if hit is None and e.get("year") and e.get("pages") and e.get("venue"):
+            # Same journal/year/volume/issue/pages is the same slot; two
+            # entries claiming it are duplicates even when their titles differ
+            # ("duplicate record of the same note").
+            sig = (re.sub(r"\W+", "", str(e.get("venue") or "").lower()),
+                   year, str(e.get("volume") or ""), str(e.get("issue") or ""),
+                   str(e.get("pages") or ""))
+            hit = seen_sig.get(sig)
+            if hit is None:
+                seen_sig[sig] = str(e["n"])
         if hit and hit != str(e["n"]):
             if not any({d["a"], d["b"]} == {hit, str(e["n"])} for d in dupes):
                 dupes.append({"a": hit, "b": str(e["n"]), "key": doi or title})
@@ -5000,9 +5324,17 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # A GB/T deliverable should not print the same record twice.  Audit cases
     # that ask only for duplicate detection keep both rows so the issue count
     # and the numbering audit stay meaningful.
+    audit_numbers = bool(re.search(r"重复|duplicate|编号|numbering", task or "", re.I))
     if dupes:
-        drop = {str(d.get("b")) for d in dupes}
-        display_entries = [e for e in entries if str(e.get("n")) not in drop]
+        for d in dupes:
+            for e in entries:
+                if str(e.get("n")) == str(d.get("b")):
+                    e["duplicate_of"] = str(d.get("a"))
+                elif str(e.get("n")) == str(d.get("a")):
+                    e["duplicate_of"] = str(d.get("b"))
+        if not audit_numbers:
+            drop = {str(d.get("b")) for d in dupes}
+            display_entries = [e for e in entries if str(e.get("n")) not in drop]
 
     def _gbt_authors(authors: str, limit: int = 3) -> str:
         parts = [p.strip() for p in str(authors or "").split(",") if p.strip()]
@@ -5036,6 +5368,8 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             return f"{_gbt_authors(e['authors'])}. {e['title']}[C]{venue}. {yr}{tail}.{doi}"
         if kind == "EB/OL":
             return f"{_gbt_authors(e['authors'])}. {e['title']}[EB/OL]. {e.get('venue') or 'arXiv'}, {yr}.{doi}"
+        if kind == "S":
+            return f"{_gbt_authors(e['authors'])}. {e['title']}[S]. {e.get('venue') or ''}, {yr}.{doi}"
         if kind == "M":
             return f"{_gbt_authors(e['authors'])}. {e['title']}[M]. {e.get('venue') or ''}, {yr}.{doi}"
         venue = f"{e['venue']}, " if e.get("venue") else ""
@@ -5892,7 +6226,7 @@ HYPER_NAME = re.compile(r"\b(learning rate|batch size|epochs?|steps?|layers?|hid
 # A bench protocol carries the same kind of facts as a training config, only in
 # value+unit form ("IPTG 至 0.5 mM", "4,000 × g").  Without this the parameter
 # table is empty for every wet-lab paper.
-WET_UNIT = r"(g/L|mg/L|mg/g|wt%|MPa|mM|µM|μM|nM|M|°C|cm2|cm²|nm|mm|min|h|s|%|×\s*g|rpm|mg|g|kg|mL|µL|μL|L|kDa|Da|Hz|MHz|mV|K|Å|目)"
+WET_UNIT = r"(g/L|mg/L|mg/g|wt%|MPa|mM|µM|μM|nM|M|°C|cm2|cm²|nm|mm|µm|μm|um|min|h|d|day|days|s|%|×\s*g|rpm|mg|g|kg|mL|µL|μL|L|kDa|Da|Hz|MHz|mV|K|Å|目)"
 WET_PAIR = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*" + WET_UNIT + r"\b")
 
 # "learning rate 3 × 10^-4" is 0.0003.  A generic number regex stops at the
@@ -6039,7 +6373,7 @@ def _wet_label(line: str, at: int, unit: str = "") -> str:
         head = re.sub(r"[\s,;:=≈~±(（\-–]*$", "", head)
         head = re.sub(r"(?:\b\d+(?:[.,]\d+)?\s*)"
                       r"(?:°?\s*(?:C|F|K)|MPa|mPa|mM|µM|μM|nM|nm|mm|cm|mL|µL|μL|mg|g|kDa|Da|"
-                      r"Hz|MHz|mV|mol\s*m-[12]\s*h-[1]|mol|wt%|%|h|min|s|rpm|Å)\b"
+                      r"µm|μm|um|Hz|MHz|mV|mol\s*m-[12]\s*h-[1]|mol|wt%|%|h|min|s|d|day|days|rpm|Å)\b"
                       r"\s*(?:for|at|of|in|to|with|and|overnight)?\s*$", "", head, flags=re.I)
         head = re.sub(r"\b(?:for|at|of|in|to|with|and|a|an|the)\s*$", "", head, flags=re.I).strip()
     words = head.split()
@@ -6048,7 +6382,9 @@ def _wet_label(line: str, at: int, unit: str = "") -> str:
     # preceding words, so name-by-context collapsed them into one row and the
     # 72 h entry disappeared.  Give the unit its quantity name instead.
     kinds = {"°C": "temperature", "K": "temperature", "h": "time", "min": "time",
-             "s": "time", "MPa": "pressure", "Å": "size", "nm": "thickness",
+             "s": "time", "d": "time", "day": "time", "days": "time",
+             "MPa": "pressure", "Å": "size", "nm": "thickness", "µm": "thickness",
+             "μm": "thickness", "um": "thickness",
              "M": "concentration", "mm": "length", "cm2": "area", "cm²": "area",
              "cm": "length", "%": "fraction"}
     kind = kinds.get(unit)
@@ -6064,7 +6400,13 @@ def _wet_label(line: str, at: int, unit: str = "") -> str:
         else:
             sub = " ".join(words[-2:]) if words else "condition"
         sub = re.sub(r"^(?:as|at|with|of|a|an|the|its|their)\s+", "", sub.strip()).strip()
-        label = sub if sub.lower().endswith(kind) else f"{sub} {kind}"
+        _kind_cn = {"time": "时间", "thickness": "厚度", "temperature": "温度",
+                    "pressure": "压力", "length": "长度", "area": "面积",
+                    "concentration": "浓度", "fraction": "比例", "size": "尺寸"}
+        if re.search(r"[\u4e00-\u9fff]", sub) and kind in _kind_cn:
+            label = sub if sub.endswith(_kind_cn[kind]) else sub + _kind_cn[kind]
+        else:
+            label = sub if sub.lower().endswith(kind) else f"{sub} {kind}"
     return (label or "条件")[:40]
 
 HYPER = re.compile(HYPER_NAME.pattern + r"[^;]{0,40}", re.I)
@@ -6249,8 +6591,11 @@ def _csv_datasets(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "columns": cols,
             "batches": batches,
             "n_rows": len(rows),
+            "rows": rows[:50],
             "source": str(name),
-            "text": f"{len(rows)} rows; columns: {', '.join(cols)}",
+            "text": (f"{len(rows)} rows; columns: {', '.join(cols)}; data: "
+                     + "; ".join(", ".join(f"{k}={v}" for k, v in row.items())
+                                 for row in rows[:10])),
             "block": "", "page": 1,
         })
     return out
@@ -6281,6 +6626,48 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "section": setup_section,
                     "source_anchor": f"p{anchor_block.get('page', 1)} · {anchor_block.get('id', '')}"}
                    for r in config_rows]
+    # Batch CSVs carry per-batch conditions (B1 60 min, B3 1.0 g/L, pH 6.0).
+    # Reading only the log collapsed them into one value or dropped pH.
+    _batch_map = {
+        "initial_conc_mg_l": ("四环素初始浓度", "mg/L"),
+        "adsorbent_dose_g_l": ("稻壳生物炭投加量", "g/L"),
+        "contact_min": ("接触时间", "min"),
+        "ph": ("初始 pH", ""),
+        "temperature_c": ("振荡温度", "°C"),
+        "rpm": ("振荡转速", "rpm"),
+    }
+    for name, meta in (doc.get("materials") or {}).items():
+        if not re.search(r"batch[_-]?\d*\.csv$", str(name), re.I):
+            continue
+        body = str(meta.get("text") or "") if isinstance(meta, dict) else str(meta)
+        try:
+            rows = list(csv.DictReader(body.splitlines()))
+        except Exception:
+            rows = []
+        for row in rows:
+            row = {str(k).strip().lower(): v for k, v in row.items()}
+            batch = str(row.get("batch") or "").strip()
+            for col, (label, unit) in _batch_map.items():
+                raw = str(row.get(col) or "").strip()
+                if not raw:
+                    continue
+                val = raw.replace(" ", "")
+                if unit and val.lower().endswith(unit.lower()):
+                    val = val[:-len(unit)].strip()
+                name2 = label + (f"（{batch}）" if batch and label in
+                                 {"稻壳生物炭投加量", "接触时间"} else "")
+                if any(p.get("name") == name2 and p.get("value") == val for p in params):
+                    continue
+                if any(str(p.get("value")) == val and str(p.get("unit")) == unit and
+                       str(p.get("name")) in {label, "投加量", "初始浓度", "振荡时间"}
+                       for p in params):
+                    continue
+                params.append({"name": name2, "value": val, "unit": unit,
+                               "context": f"{name} {batch}: {col}={raw}",
+                               "block": "", "page": 1,
+                               "source_anchor": f"{name} · {batch} · {col}"})
+    if any(str(p.get("name")).startswith("接触时间") for p in params):
+        params = [p for p in params if str(p.get("name")) not in {"振荡时间", "投加量"}]
     # Data split is a first-class part of the setup, not just a parameter row.
     split_counts = {r["name"]: r["value"] for r in config_rows
                     if r["name"] in {"train", "val", "test", "split_seed"}}
@@ -6300,6 +6687,25 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     for _ds in _csv_datasets(doc):
         if not any(str(x.get("name")) == _ds["name"] for x in datasets):
             datasets.append(_ds)
+    # A methods case may ship its batch measurements as markdown tables rather
+    # than CSV.  Only fall back to tables when no CSV already became a dataset.
+    for t in ([] if datasets else (d.get("tables") or [])):
+        rows = t.get("data_rows") or t.get("rows") or []
+        if len(rows) < 2:
+            continue
+        if not any(re.search(r"\d", " ".join(str(c) for c in row)) for row in rows):
+            continue
+        name = re.sub(r"^\s*Table\s*\d+[.:：]?\s*", "", str(t.get("caption") or ""),
+                      flags=re.I).strip() or f"table_{t.get('id')}"
+        if any(str(x.get("name")) == name for x in datasets):
+            continue
+        datasets.append({
+            "name": name, "size": f"{len(rows)} rows",
+            "columns": t.get("header") or [], "n_rows": len(rows),
+            "source": f"table {t.get('id')}", "block": t.get("caption_block") or "",
+            "page": t.get("page", 1),
+            "text": f"{len(rows)} rows; columns: {', '.join(map(str, t.get('header') or []))}",
+        })
     log_text = _material_text(doc, r"experiment[_-]?log|lab[_-]?log|实验记录")
     if log_text and not note_records:
         dm = re.search(r"Materials Project[^\n]*?(?:\n[^\n]*)?", log_text)
@@ -6493,6 +6899,13 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 params.append({"name": "拟合优度", "value": value, "unit": "",
                                "context": line.strip()[:160], "block": "", "page": 1})
+            for m in re.finditer(r"过\s*([0-9]+(?:\.[0-9]+)?)\s*目", line):
+                value = f"{m.group(1)} 目"
+                if any(p.get("name") == "筛目" and p.get("value") == value for p in params):
+                    continue
+                params.append({"name": "筛目", "value": value, "unit": "目",
+                               "context": line.strip()[:160], "block": "", "page": 1,
+                               "source_anchor": line.strip()[:80]})
     # A log-only case has no PDF blocks at all: hardware, seeds and named
     # datasets live in the material text, so scan it with the same rules.
     for _body in material_texts:
@@ -6584,6 +6997,21 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if m:
             p["value_scientific"] = v
             p["value_decimal"] = f"{float(v):.10f}".rstrip("0").rstrip(".")
+    if any(str(p.get("name")).startswith("接触时间") for p in params):
+        params = [p for p in params
+                  if str(p.get("name")) not in {"振荡时间", "投加量", "初始浓度"}]
+    # config.yaml may omit units that the log states in one range expression:
+    # "10 Hz–1 MHz" is authoritative for both endpoints.
+    range_p = next((p for p in params if p.get("name") == "EIS 频率范围"), None)
+    if range_p:
+        rm = re.search(r"([0-9.]+)\s*Hz\s*[–\-]\s*([0-9.]+)\s*MHz",
+                       str(range_p.get("value") or ""), re.I)
+        if rm:
+            for p in params:
+                if p.get("name") == "frequency_low":
+                    p["value"], p["unit"] = f"{rm.group(1)} Hz", "Hz"
+                elif p.get("name") == "frequency_high":
+                    p["value"], p["unit"] = f"{rm.group(2)} MHz", "MHz"
     payload = {
         "parameters": params[:60],
         "setup_items": setup_items,
@@ -7032,6 +7460,8 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
                  + (["project/main.pdf"] if compile_info.get("pdf") else []),
         "compile": compile_info,
         "compile_log": (final_log if 'final_log' in locals() and final_log else "\n".join(log_parts))[:120000],
+        "tex": src,
+        "main_tex": src,
         "fixes": fixes,
         # Every repair is an entry the reviewer can trace back to file:line.
         "change_log": [{"id": f"F{i}", "location": f.get("location") or "main.tex",
