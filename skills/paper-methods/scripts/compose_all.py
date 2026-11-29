@@ -821,6 +821,42 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if key not in best or rank < priority.get(str(best[key].get("origin") or best[key].get("source") or ""), 3):
             best[key] = p
     params = list(best.values())
+    # config.yaml keys and a Chinese log line often describe the same setting
+    # twice (chamber_temperature/盐雾温度, 35 °C).  Keep the human-readable
+    # Chinese name and drop the machine key; never merge rows whose names
+    # differ in a meaningful way (B1/B2 share 0.5 g/L but are separate trials).
+    merged: List[Dict[str, Any]] = []
+    key_pos: Dict[tuple, int] = {}
+    for p in params:
+        name = str(p.get("name") or "")
+        raw_val = str(p.get("value") or "").strip()
+        unit = str(p.get("unit") or "").strip()
+        key_val = raw_val
+        if unit and key_val.lower().endswith(" " + unit.lower()):
+            key_val = key_val[:-len(unit) - 1].strip()
+        elif not unit:
+            # The log parser may keep "35 °C" as one value while config.yaml
+            # splits it into value=35, unit=°C; normalise only for the merge
+            # key, not for the emitted row.
+            m = re.fullmatch(r"([0-9.]+)\s*(°C|MPa|h|Hz|MHz|mV|wt%|g/L|mg/L|"
+                             r"μ?m|d|min|rpm|目)", key_val, re.I)
+            if m:
+                key_val, unit = m.group(1), m.group(2)
+        key = (key_val, unit)
+        is_machine = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]*", name))
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", name))
+        if key in key_pos:
+            prev = merged[key_pos[key]]
+            prev_name = str(prev.get("name") or "")
+            prev_machine = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]*", prev_name))
+            if prev_machine and has_cjk:
+                merged[key_pos[key]] = p
+                continue
+            if is_machine and re.search(r"[\u4e00-\u9fff]", prev_name):
+                continue
+        key_pos[key] = len(merged)
+        merged.append(p)
+    params = merged
     # Keep the source spelling (1.5e-3) in the table; provide the decimal as a
     # separate field only when a reader needs to compare it.
     for p in params:
@@ -840,6 +876,50 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         unit = str(p.get("unit") or "").strip()
         if unit and val.lower().endswith(" " + unit.lower()):
             p["value"] = val[:-len(unit) - 1].strip()
+        elif not unit:
+            m = re.fullmatch(r"([0-9.]+)\s*(°C|MPa|h|Hz|MHz|mV|wt%|g/L|mg/L|"
+                             r"μ?m|d|min|rpm|目)", val, re.I)
+            if m:
+                p["value"], p["unit"] = m.group(1), m.group(2)
+    # Second merge after value/unit normalisation: one source may emit
+    # ("35 °C", "") while another emits ("35", "°C").  Prefer the Chinese
+    # name but retain the machine row's target (salt_spray/eis).
+    unit_hint = {
+        "chamber_temperature": "°C", "measurement_temperature_c": "°C",
+        "spray_pressure": "MPa", "duration_h": "h",
+        "frequency_low": "Hz", "frequency_high": "MHz",
+        "ac_amplitude_mv": "mV",
+    }
+    for p in params:
+        name = str(p.get("name") or "").lower()
+        if p.get("unit") or not p.get("value"):
+            continue
+        want = unit_hint.get(name)
+        if want and re.search(r"(?<![\d.])" + re.escape(str(p["value"])) +
+                             r"\s*" + re.escape(want), all_text, re.I):
+            p["unit"] = want
+    merged2: List[Dict[str, Any]] = []
+    pos2: Dict[tuple, int] = {}
+    for p in params:
+        name = str(p.get("name") or "")
+        key = (str(p.get("value") or ""), str(p.get("unit") or ""))
+        is_machine = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]*", name))
+        cjk = bool(re.search(r"[\u4e00-\u9fff]", name))
+        if key in pos2:
+            prev = merged2[pos2[key]]
+            prev_name = str(prev.get("name") or "")
+            prev_machine = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_\-]*", prev_name))
+            if prev_machine and cjk:
+                for meta in ("target", "source", "conflict"):
+                    if prev.get(meta) and not p.get(meta):
+                        p[meta] = prev[meta]
+                merged2[pos2[key]] = p
+                continue
+            if is_machine and re.search(r"[\u4e00-\u9fff]", prev_name):
+                continue
+        pos2[key] = len(merged2)
+        merged2.append(p)
+    params = merged2
     # config.yaml may omit units that the same log states once.  Fill them only
     # when the exact value is followed by the expected unit in the log; never
     # attach a unit from a different number.
