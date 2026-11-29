@@ -1183,13 +1183,13 @@ SKIP_SECTION = re.compile(r"(references|bibliography|参考文献|acknowledg|app
 # that actually occur in the source are emitted.
 TRANSLATE_DOMAIN_TERMS = {
     "coating": "涂层", "coated panels": "涂覆板", "film": "膜层",
-    "deposit": "沉积物", "carbonaceous deposit": "碳质沉积物", "coke": "焦炭",
+    "deposit": "沉积物", "carbonaceous deposit": "碳质沉积物", "coke": "积碳",
     "substrate": "基材", "salt spray": "盐雾", "optical microscopy": "光学显微镜",
     "acetylene": "乙炔", "ethylene": "乙烯", "selectivity": "选择性",
     "semi-hydrogenation": "半加氢", "catalyst": "催化剂", "deactivation": "失活",
-    "coking": "结焦", "regeneration": "再生", "oxidation": "氧化",
+    "coking": "积碳", "regeneration": "再生", "oxidation": "氧化",
     "conversion": "转化率", "characterization": "表征", "active sites": "活性位点",
-    "aromatic": "芳烃", "palladium": "钯", "alumina": "氧化铝",
+    "aromatic": "芳香族", "palladium": "钯", "alumina": "氧化铝",
     "ckd": "慢性肾病（CKD）", "egfr": "估算肾小球滤过率（eGFR）",
     "hazard ratio": "风险比", "odds ratio": "比值比", "systolic bp": "收缩压（SBP）",
     "blood pressure": "血压", "hypertension": "高血压", "cohort": "队列",
@@ -2371,6 +2371,13 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                   r"(?:support|show|indicate|suggest|demonstrate)\b",
                                   r"\b(?:we|this work|this study)\b.{0,30}"
                                   r"\b(?:provide|establish|identify|show|demonstrate|found)\b",
+                                  # The abstract's aim sentence is the paper's
+                                  # stated contribution even when no "we
+                                  # conclude" sentence exists.  Keep it evidence-bound.
+                                  r"\b(?:this|the present)\b.{0,30}"
+                                  r"\b(?:study|work|paper)\b.{0,40}"
+                                  r"\b(?:investigat|prepare|develop|evaluat|propos|present|report|"
+                                  r"enrol|follow|compar|assess|test)\b",
                                   r"\b(?:conclusion|therefore|thus)\b"], 3)
 
     section_notes = []
@@ -5788,12 +5795,13 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         gap_head = " ".join(shared)
     elif lim_pairs:
         gap_head = (("各组自述的局限为：" if zh else "The limitations each group states are: ")
-                    + "; ".join(f"[{c}] {l}".strip() for c, l in lim_pairs) + ("。" if zh else "."))
+                    + "; ".join(f"[{c}] {str(l).rstrip('。；; ')}" for c, l in lim_pairs) +
+                    ("。" if zh else "."))
     else:
         gap_head = ""
     if zh:
         derived_gap = gap_head + (
-            " 该空白由上述各组的共同限制推出（derived），不是对领域整体缺失的断言；"
+            " 该空白由上述各组的共同限制归纳得到（derived），不是对领域整体缺失的断言；"
             "任何超出这些限制的空白表述都不在本文的证据范围内。"
             if gap_head else
             "材料没有给出显式的研究空白句，也没有给出各组的工作局限；"
@@ -5989,7 +5997,10 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                               [{"text": context, "block": "", "page": 0}],
         "problems": [{"text": x, "block": "", "page": 0} for x in problem],
         "gap_statements": gap_items,
-        "gap_map": [],
+        "gap_map": [{"limitation": lim, "ref": ref,
+                     "how_this_work_addresses": "not_reported",
+                     "evidence_in_brief": "related_works.md"}
+                    for ref, lim in lim_pairs if lim],
         "gaps": gap_items,
         "contributions": contribution_items,
         "contribution_map": contribution_items,
@@ -7000,6 +7011,40 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     if any(str(p.get("name")).startswith("接触时间") for p in params):
         params = [p for p in params
                   if str(p.get("name")) not in {"振荡时间", "投加量", "初始浓度"}]
+    # Units and values travel in separate columns in params.csv.  The log
+    # parser keeps "120 g" as one token; split it here so value=120, unit=g,
+    # while leaving compound values such as "10 Hz–1 MHz" untouched.
+    for p in params:
+        val = str(p.get("value") or "").strip()
+        unit = str(p.get("unit") or "").strip()
+        if unit and val.lower().endswith(" " + unit.lower()):
+            p["value"] = val[:-len(unit) - 1].strip()
+    # config.yaml may omit units that the same log states once.  Fill them only
+    # when the exact value is followed by the expected unit in the log; never
+    # attach a unit from a different number.
+    unit_hint = {
+        "chamber_temperature": "°C", "measurement_temperature_c": "°C",
+        "spray_pressure": "MPa", "duration_h": "h",
+        "frequency_low": "Hz", "frequency_high": "MHz",
+        "ac_amplitude_mv": "mV",
+    }
+    for p in params:
+        name = str(p.get("name") or "").lower()
+        if p.get("unit") or not p.get("value"):
+            continue
+        want = unit_hint.get(name)
+        if not want:
+            if "temperature" in name or name.endswith("_c"):
+                want = "°C"
+            elif "pressure" in name:
+                want = "MPa"
+            elif "duration" in name:
+                want = "h"
+            elif "concentration" in name:
+                want = "wt%"
+        if want and re.search(r"(?<![\d.])" + re.escape(str(p["value"])) +
+                             r"\s*" + re.escape(want), all_text, re.I):
+            p["unit"] = want
     # config.yaml may omit units that the log states in one range expression:
     # "10 Hz–1 MHz" is authoritative for both endpoints.
     range_p = next((p for p in params if p.get("name") == "EIS 频率范围"), None)
@@ -7009,9 +7054,9 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if rm:
             for p in params:
                 if p.get("name") == "frequency_low":
-                    p["value"], p["unit"] = f"{rm.group(1)} Hz", "Hz"
+                    p["value"], p["unit"] = rm.group(1), "Hz"
                 elif p.get("name") == "frequency_high":
-                    p["value"], p["unit"] = f"{rm.group(2)} MHz", "MHz"
+                    p["value"], p["unit"] = rm.group(2), "MHz"
     payload = {
         "parameters": params[:60],
         "setup_items": setup_items,
@@ -7898,6 +7943,10 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
     # A deleted citation can strand a conjunction: `\eqref{a} and gives`.
     src = re.sub(r"(\\eqref\{[^}]+\})\s+and\s+(?=gives|shows|yields|results|is|are)",
                  r"\1 ", src)
+    # Removing `\eqref{...}` from "referenced in \eqref{x} for cross-checking"
+    # left "referenced in for cross-checking"; repair the stranded preposition.
+    src = re.sub(r"\breferenced\s+in\s+for\s+", "referenced for ", src, flags=re.I)
+    src = re.sub(r"\bin\s+for\s+(?=cross[- ]check)", "for ", src, flags=re.I)
 
     # 5b. same for \ref/\autoref/\pageref.  The target may live in a file that
     # was never shipped, so the reference is reported rather than silently

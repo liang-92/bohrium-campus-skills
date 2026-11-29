@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from skills_manifest import SKILLS, COMMON_ENV  # noqa: E402
+import slice_compose  # noqa: E402
 
 SKILL_MD = """---
 name: {name}
@@ -365,7 +366,12 @@ def build_one(skill: dict, root: str) -> dict:
                 except OSError:
                     pass
     shutil.copy2(os.path.join(root, "core", "run.py"), os.path.join(out, "scripts", "run.py"))
-    shutil.copy2(os.path.join(root, "core", "compose_all.py"), os.path.join(out, "scripts", "compose_all.py"))
+    # One skill gets one composer.  Copying `compose_all.py` into every
+    # package shipped the other nine tasks' logic with this task's code; the
+    # submitted directory must stand alone as a single answer.
+    slice_compose.write(skill["mode"],
+                        os.path.join(root, "core", "compose_all.py"),
+                        os.path.join(out, "scripts", "compose_all.py"))
     shutil.copy2(os.path.join(root, "core", "verify.py"), os.path.join(out, "scripts", "verify.py"))
 
     with open(os.path.join(out, "SKILL.md"), "w", encoding="utf-8", newline="\n") as fh:

@@ -4458,7 +4458,7 @@ def _citation_map(ctx: Ctx) -> str:
     paras = ((ctx.payload or {}).get("draft") or {}).get("paragraphs") or []
     for i, p in enumerate(paras, 1):
         text = str(p.get("text") or "")
-        for sent in re.split(r"(?<=[。！？.!?])\s*", text):
+        for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", text):
             for m in re.finditer(r"\[(R?\d{1,3})\]", sent):
                 ref = m.group(1)
                 # The anchor must name a real input block.  `p02-prior_work`
@@ -4472,7 +4472,7 @@ def _citation_map(ctx: Ctx) -> str:
                     if not re.search(r"\[" + re.escape(ref) + r"\]", b.get("text") or ""):
                         continue
                     _anchor = str(b.get("id") or "")
-                    _src = re.split(r"(?<=[。！？.!?])\s*", str(b.get("text") or ""))
+                    _src = re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", str(b.get("text") or ""))
                     _quote = next((x.strip() for x in _src
                                    if re.search(r"\[" + re.escape(ref) + r"\]", x)), _quote)
                     break
@@ -4502,20 +4502,23 @@ def _related_work(ctx: Ctx) -> str:
     for g in groups:
         name = g.get("theme") or g.get("name") or g.get("section") if isinstance(g, dict) else str(g)
         out.append(f"## {name}")
+        items = (g.get("items") if isinstance(g, dict) else []) or []
+        for it in items[:6]:
+            if not isinstance(it, dict):
+                out.append(f"- {it}")
+                continue
+            gist = str(it.get("text") or it.get("gist") or "")
+            lim = str(it.get("limitation") or "").strip()
+            if not lim:
+                lim = lim_by_ref.get(str(it.get("cite") or ""), "")
+            if lim and "局限" not in gist:
+                gist = gist.rstrip("。；; ") + f"；局限：{lim.rstrip('。；; ')}。"
+            out.append(f"- {gist}")
         if isinstance(g, dict) and g.get("paragraph"):
             out.append(g["paragraph"])
-        else:
-            items = g.get("items") if isinstance(g, dict) else []
-            for it in (items or [])[:6]:
-                out.append(f"- {it.get('text') or it.get('gist') if isinstance(it, dict) else it}")
-        _seen_refs = []
-        _gtext = str(g.get("paragraph") or "") if isinstance(g, dict) else ""
-        for ref in re.findall(r"\[(R?\d{1,3})\]", _gtext):
-            if ref not in _seen_refs:
-                _seen_refs.append(ref)
-        for ref in _seen_refs:
-            if ref in lim_by_ref:
-                out.append(f"- [{ref}] 局限：{lim_by_ref[ref]}")
+            for ref in dict.fromkeys(re.findall(r"\[(R?\d{1,3})\]", g["paragraph"])):
+                if ref in lim_by_ref and "局限" not in g["paragraph"]:
+                    out.append(f"- [{ref}] 局限：{lim_by_ref[ref]}")
         out.append("")
     rw = _read_input(ctx, r"related[_-]?works?\.md")
     clean = [l.strip().lstrip("-* ") for l in rw.splitlines()
@@ -4567,10 +4570,13 @@ def _gaps(ctx: Ctx) -> str:
         # path wrote the single derived paragraph, so four separately scored
         # limitations collapsed into one bullet and the per-ref trace disappeared.
         for g in mapped:
-            lim = str(g.get("limitation") or "").strip()
+            lim = str(g.get("limitation") or "").strip().rstrip("。；; ")
             ref = str(g.get("ref") or "").strip()
             if lim:
                 out.append(f"- {lim}" + (f" [{ref}]" if ref else ""))
+        out.append("")
+        out.append("上述条目是各组自述限制的归纳（derived），不是对领域整体缺失的断言；"
+                   "超出这些限制的空白表述不在本文证据范围内。")
         return "\n".join(out)
     for g in (ctx.payload or {}).get("gaps") or []:
         out.append(f"- {g.get('text') if isinstance(g, dict) else g}")
@@ -4714,6 +4720,20 @@ LOG_KINDS = [
     ("洗涤", "wash"), ("wash", "wash"),
     ("离心", "centrifuge"), ("centrifug", "centrifuge"),
     ("研磨", "grind"), ("grind", "grind"),
+    # Incubation / shaking / reaction are the core of adsorption, catalysis,
+    # fermentation and cell protocols; without them a log collapsed to
+    # "weigh" + "centrifuge" and the actual contact step disappeared.
+    ("振荡", "shake"), ("振摇", "shake"), ("摇床", "shake"), ("shak", "shake"),
+    ("孵育", "incubate"), ("培养", "incubate"), ("incubat", "incubate"),
+    ("反应", "react"), ("react", "react"),
+    ("滴定", "titrate"), ("titrat", "titrate"),
+    ("萃取", "extract"), ("extract", "extract"),
+    ("溶解", "dissolve"), ("dissolv", "dissolve"),
+    ("静置", "settle"), ("settl", "settle"),
+    ("老化", "age"), ("aging", "age"), ("ageing", "age"),
+    ("水热", "hydrothermal"), ("hydrothermal", "hydrothermal"),
+    ("煅烧", "calcine"), ("calcination", "calcine"), ("calcine", "calcine"),
+    ("拟合", "fit"), ("回归", "fit"), ("fit", "fit"),
     ("糊化", "heat"), ("gelatiniz", "heat"),
     ("氧化", "oxidize"), ("oxidiz", "oxidize"),
     # General wet-lab operations.  A log for a non-battery experiment should
@@ -4742,7 +4762,18 @@ STEP_NAMES = {
     "wash": ("S7", "洗涤", "Washing"),
     "centrifuge": ("S8", "离心", "Centrifugation"),
     "grind": ("S9", "研磨", "Grinding"),
-    "oxidize": ("S10", "氧化", "Oxidation"),
+    "shake": ("S10", "恒温振荡", "Incubation / shaking"),
+    "incubate": ("S11", "孵育/培养", "Incubation"),
+    "react": ("S12", "反应", "Reaction"),
+    "titrate": ("S13", "滴定", "Titration"),
+    "extract": ("S14", "萃取", "Extraction"),
+    "dissolve": ("S15", "溶解", "Dissolution"),
+    "settle": ("S16", "静置", "Settling"),
+    "age": ("S17", "老化", "Ageing"),
+    "hydrothermal": ("S18", "水热", "Hydrothermal treatment"),
+    "calcine": ("S19", "煅烧", "Calcination"),
+    "fit": ("S20", "数据拟合", "Model fitting"),
+    "oxidize": ("S21", "氧化", "Oxidation"),
     "equilibrate": ("S1", "平衡", "Equilibration"),
     "mix": ("S2", "混合", "Mixing"),
     "heat": ("S3", "加热/升温", "Heating"),
@@ -4802,8 +4833,11 @@ def _parsed_steps(ctx: Ctx) -> List[Dict[str, Any]]:
 
 def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
     """`Li2S 0.92 g, P2S5 2.22 g` -> [(Li2S, 0.92 g, g), ...]."""
+    unit = (r"(?:mg/L|g/L|µg/L|ug/L|mg·L-1|g·L-1|mg/mL|g/mL|"
+            r"wt%|vol%|mol/L|mmol/L|µmol/L|umol/L|"
+            r"mg|kg|mL|µL|uL|L|mol|mmol|g|%|°C|rpm|MPa|h|min|d)")
     out = []
-    for m in re.finditer(r"([A-Za-z][A-Za-z0-9()]*)\s*([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)", line):
+    for m in re.finditer(r"([A-Za-z][A-Za-z0-9()]*)\s*([0-9]+(?:[.,][0-9]+)?)\s*" + unit, line):
         if m.group(1).lower() in {"at", "in", "for", "the", "weigh", "weight", "add",
                                   "mix", "stir", "heat", "hold", "cool", "measure",
                                   "sample", "use", "with", "and", "was", "were"}:
@@ -4817,7 +4851,7 @@ def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
     # Multi-word reagent names: "E-51 epoxy resin 60 g" must keep the identity,
     # not truncate it to "E-51".  Read up to four words before the quantity.
     for m in re.finditer(r"([A-Za-z][A-Za-z0-9()\-]*(?:\s+[A-Za-z][A-Za-z0-9()\-]*){1,3})\s+"
-                         r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)\b", line):
+                         r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit, line):
         name = m.group(1).strip()
         if re.search(r"\b(?:weigh|weight|add|mix|stir|heat|hold|cool|measure|sample)\b",
                      name, re.I):
@@ -4825,7 +4859,7 @@ def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
         out.append((name, f"{m.group(2)} {m.group(3)}", m.group(3)))
     # Protocol logs often use "Weigh 5.0 g carrier" (quantity before the noun),
     # not the chemistry-paper "Li2S 0.92 g" order.  Capture that shape too.
-    for m in re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)\s+"
+    for m in re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit + r"\s+"
                          r"(?:of\s+)?([A-Za-z][A-Za-z0-9()]*(?:\s+[A-Za-z][A-Za-z0-9()]*){0,3})",
                          line):
         name = m.group(3).strip()
@@ -4833,21 +4867,23 @@ def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
             continue
         out.append((name, f"{m.group(1)} {m.group(2)}", m.group(2)))
     # Chinese log: "称取蜡质玉米淀粉 120 g" / "加入 80 mL 蒸馏水".
-    for m in re.finditer(r"(?:称取|称量|量取|称|加入|投加|倒入|滴加|加|取)\s*"
+    for m in re.finditer(r"(?:称取|称量|量取|称|加入|投加|倒入|倒进|滴加|加|取)\s*"
                          r"([\u4e00-\u9fffA-Za-z0-9%（）()\-\s]{2,25}?)\s*"
-                         r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)", line):
+                         r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit, line):
         out.append((m.group(1).strip(), f"{m.group(2)} {m.group(3)}", m.group(3)))
-    for m in re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*(g|mg|kg|mL|L|mol)\s*"
-                         r"(?:的)?\s*([\u4e00-\u9fff]{2,20})", line):
+    # Chinese quantity-first: "80 mL 蒸馏水", "25 mL 10% 次氯酸钠溶液".
+    for m in re.finditer(r"([0-9]+(?:[.,][0-9]+)?)\s*" + unit + r"\s*"
+                         r"(?:的)?\s*([\u4e00-\u9fffA-Za-z0-9%（）()\-]{2,20})", line):
         name = m.group(3).strip()
-        if re.search(r"(溶液|体系|中|里)", name):
+        if re.search(r"(溶液|体系|中|里)$", name):
             continue
         out.append((name, f"{m.group(1)} {m.group(2)}", m.group(2)))
     # Mesh size: "过 100 目筛" has no g/mL unit but is a real method parameter.
     for m in re.finditer(r"([0-9]+(?:\.[0-9]+)?)\s*目", line):
         out.append(("筛目", f"{m.group(1)} 目", "目"))
     stop = {"到", "入", "进", "至", "和", "与", "为", "的", "中", "内",
-            "上", "下", "加", "称", "取", "按", "在", "于"}
+            "上", "下", "加", "称", "取", "按", "在", "于", "去", "投加",
+            "加入", "倒入", "倒进", "滴加", "称取", "称量", "量取", "配制"}
     return [x for x in out if len(x[0].strip()) >= 2 and x[0].strip() not in stop]
     return out
 
@@ -4999,6 +5035,14 @@ def _step_output(st: Dict[str, Any]) -> str:
     m = re.search(r"(?:obtain(?:ed)?|yield(?:ed)?|得到|获得|产物)\s*[:：]?\s*([^.;\n]{3,80})", text, re.I)
     if m:
         return m.group(1).strip()
+    # Only report a product the log itself names.  A centrifuge step that says
+    # "测定上清液" has a real output (the supernatant); a step that says only
+    # "离心" does not, and inventing "沉淀" would be a fabricated fact.
+    products = ("上清液", "沉淀", "滤液", "滤饼", "筛下物", "过筛样品",
+                "干燥样品", "涂层", "涂膜", "固化膜", "盐雾试样", "反应液")
+    found = [p for p in products if p in text]
+    if found:
+        return "、".join(dict.fromkeys(found))
     # The old S1..S6 product dictionary wrote "球磨粉体/压片生坯" even for a
     # starch oxidation log.  No inferred product name is better than a false one.
     return "记录未单列产物"

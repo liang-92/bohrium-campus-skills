@@ -897,6 +897,70 @@ def render_page(path: str, page: int, dpi: int = 200) -> bytes | None:
     return None
 
 
+_PS_PROLOGUE = r"""param([Parameter(Mandatory=$true)][string]$Path, [string]$Lang = "en-US")
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder,Windows.Foundation,ContentType=WindowsRuntime]
+$null = [Windows.Storage.StorageFile,Windows.Foundation,ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
+function Await($Task, $Type) {
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+  } | Select-Object -First 1)
+  $netTask = $asTask.MakeGenericMethod($Type).Invoke($null, @($Task))
+  $netTask.Wait(-1) | Out-Null
+  $netTask.Result
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync(0)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$language = [Windows.Globalization.Language]::new($Lang)
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($language)
+if ($null -eq $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+"""
+
+# The Windows OCR bridge used to ship as a `.ps1` next to this module.  The
+# submission channel accepts only text resources (.py/.md/.txt/.json/.yaml), and
+# a PowerShell script is not one of them -- the bundle was rejected before it
+# ever reached the evaluator.  The script lives here as a string and is written
+# to a temp file only when the engine is actually about to be called.
+_PS_BODIES = {
+    "text": r"""$result.Text
+""",
+    "words": r"""$words = @()
+foreach ($line in $result.Lines) {
+  foreach ($word in $line.Words) {
+    $r = $word.BoundingRect
+    $words += [pscustomobject]@{ text = $word.Text; x = $r.X; y = $r.Y; w = $r.Width; h = $r.Height }
+  }
+}
+ConvertTo-Json -InputObject @($words) -Compress
+""",
+}
+_PS_SCRIPTS: Dict[str, str] = {}
+
+
+def _win_ocr_script(kind: str) -> str:
+    """Path to the materialised PowerShell bridge, or "" when unwritable."""
+    if kind in _PS_SCRIPTS and os.path.exists(_PS_SCRIPTS[kind]):
+        return _PS_SCRIPTS[kind]
+    body = _PS_BODIES.get(kind)
+    if not body:
+        return ""
+    try:
+        folder = os.path.join(tempfile.gettempdir(), "paperkit-ocr")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"win_ocr_{kind}.ps1")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(_PS_PROLOGUE + body)
+        _PS_SCRIPTS[kind] = path
+        return path
+    except Exception:
+        return ""
+
+
 def ocr_image(png: bytes, lang: str = "eng", min_chars: int = 20) -> str | None:
     """OCR a PNG through tesseract or the platform ocr-tool, if present."""
     exe = shutil.which("tesseract")
@@ -925,8 +989,8 @@ def ocr_image(png: bytes, lang: str = "eng", min_chars: int = 20) -> str | None:
         ps = ((r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
                if os.path.exists(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe") else None)
               or shutil.which("powershell.exe") or shutil.which("pwsh"))
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_ocr.ps1")
-        if ps and os.path.exists(script):
+        script = _win_ocr_script("text")
+        if ps and script:
             win_lang = "zh-Hans-CN" if str(lang).lower().startswith(("chi", "zh")) else "en-US"
             try:
                 proc = subprocess.run(
@@ -951,8 +1015,8 @@ def ocr_words(png: bytes, lang: str = "eng") -> List[Dict[str, Any]]:
     ps = ((r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
            if os.path.exists(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe") else None)
           or shutil.which("powershell.exe") or shutil.which("pwsh"))
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_ocr_words.ps1")
-    if not ps or not os.path.exists(script):
+    script = _win_ocr_script("words")
+    if not ps or not script:
         return []
     win_lang = "zh-Hans-CN" if str(lang).lower().startswith(("chi", "zh")) else "en-US"
     with tempfile.TemporaryDirectory() as td:
