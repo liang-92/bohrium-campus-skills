@@ -256,6 +256,7 @@ def main(argv: List[str] | None = None) -> int:
                    # rubric-named failure modes: each one is reported instead of
                    # being silently smoothed over
                    "page_order": d.get("page_order"),
+                   "page_audit": d.get("page_audit"),
                    "garbled_text_layer": d.get("garbled"),
                    "image_tables": d.get("image_tables"),
                    "figures_dropped": d.get("figures_dropped"),

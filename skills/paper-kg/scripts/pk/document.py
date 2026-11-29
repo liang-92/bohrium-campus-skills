@@ -259,6 +259,7 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
     # normalises digits, so a footer "1", "2", "3" counts as a repeated line and
     # would be removed -- taking the pagination evidence with it.
     order = page_order(pages)
+    audit = page_audit(pages, order)
     table_pages = copy.deepcopy(pages)
     heads = layout.strip_running_heads(pages)
     body = layout.body_font_size(pages)
@@ -319,7 +320,8 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
             continue
         if structure.table_is_prose(norm.get("rows_all") or norm["rows"]):
             continue
-        tables.append({"id": f"t{i}", "page": t["page"], "bbox": t.get("bbox"),
+        tables.append({"id": f"t{i}", "page": t["page"], "pages": [t["page"]],
+                       "bbox": t.get("bbox"),
                        "caption": "", "caption_block": None,
                        "header": norm["header"], "header_rows": norm.get("header_rows") or [],
                        "spans": _table_spans(norm.get("header_rows") or []),
@@ -341,7 +343,8 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
                 continue
             if structure.table_is_prose(norm.get("rows_all") or norm["rows"]):
                 continue
-            tables.append({"id": f"t{i}", "page": t["page"], "bbox": t.get("bbox"),
+            tables.append({"id": f"t{i}", "page": t["page"], "pages": [t["page"]],
+                       "bbox": t.get("bbox"),
                            "caption": "", "caption_block": None,
                            "header": norm["header"], "header_rows": norm.get("header_rows") or [],
                            "spans": _table_spans(norm.get("header_rows") or []),
@@ -425,6 +428,7 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
         "figures_dropped": figures_dropped,
         "image_tables": image_tables,
         "page_order": order,
+        "page_audit": audit,
         "garbled": garbled,
         "formulas": formulas,
         "references": references,
@@ -449,7 +453,7 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
         "verbatim": _verbatim_ledger(verbatim, blocks, heads.get("removed") or [], tables),
         "quality": _quality(pages, blocks, tables, formulas, references, empty_pages,
                             figures, figures_dropped, table_region_blocks,
-                            garbled, order, image_tables),
+                            garbled, order, image_tables, audit),
     }
     # Surface the ledger where a reviewer looks first (coverage.json), not only
     # in the full doc.json.
@@ -514,7 +518,7 @@ def _verbatim_ledger(raw: str, blocks: List[Dict[str, Any]],
 
 def _quality(pages, blocks, tables, formulas, references, empty_pages,
              figures=(), figures_dropped=(), table_region_blocks=0,
-             garbled=None, order=None, image_tables=()) -> Dict[str, Any]:
+             garbled=None, order=None, image_tables=(), audit=None) -> Dict[str, Any]:
     total_chars = sum(p["chars"] for p in pages)
     issues: List[str] = []
     if empty_pages:
@@ -541,6 +545,14 @@ def _quality(pages, blocks, tables, formulas, references, empty_pages,
         issues.append("printed page numbers are not in order: "
                       + str(order.get("breaks")[:5])
                       + " — page references in downstream answers may be off")
+    if audit:
+        if audit.get("duplicate_pages"):
+            issues.append("page content is duplicated on pages "
+                          + str(audit["duplicate_pages"][:8])
+                          + " — body text may repeat and page counts are unreliable")
+        if audit.get("printed_gaps"):
+            issues.append("printed page numbers skip pages: "
+                          + str(audit["printed_gaps"][:4]))
     if image_tables:
         issues.append(f"{len(image_tables)} table(s) look like images (caption present, no "
                       f"text layer in the region): pages "
@@ -557,6 +569,8 @@ def _quality(pages, blocks, tables, formulas, references, empty_pages,
         "blocks_in_table_regions": table_region_blocks,
         "image_tables": len(image_tables),
         "page_order_warning": bool(order and order.get("warning")),
+        "page_audit": audit or {},
+        "page_audit_warning": bool(audit and audit.get("warning")),
         "garbled_chars": (garbled or {}).get("pua_chars", 0),
         "formulas": len(formulas),
         "references": len(references),
@@ -622,6 +636,70 @@ def page_order(pages: List[Dict[str, Any]]) -> Dict[str, Any]:
             "in_order": not breaks, "duplicates": dups[:10],
             "breaks": breaks[:10],
             "warning": bool(found and len(found) >= 3 and breaks)}
+
+
+def page_audit(pages: List[Dict[str, Any]], order: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """Detect duplicate pages and gaps that printed page numbers cannot see.
+
+    A scan without printed numbers has no `page_order` evidence, but repeated
+    body content and a running head that disappears then returns are still
+    observable.  The audit is deliberately conservative: it reports exact
+    duplicate bodies and printed gaps as warnings, while header gaps are kept
+    as review evidence (a full-page figure legitimately has no running head).
+    """
+    order = order or page_order(pages)
+    heads: Dict[str, List[int]] = {}
+    body_sigs: Dict[str, List[int]] = {}
+    numbers = order.get("printed_numbers") or []
+    for p in pages:
+        h = float(p.get("height") or 0)
+        body_lines = []
+        for l in p.get("lines", []):
+            text = re.sub(r"\s+", " ", str(l.get("text") or "")).strip()
+            if not text:
+                continue
+            y0, y1 = float(l["bbox"][1]), float(l["bbox"][3])
+            if h and (y0 < h * 0.08 or y0 > h * 0.92):
+                if 4 <= len(text) <= 120 and not re.fullmatch(r"(?:page|p\.|第)?\s*\d{1,4}\s*(?:页)?", text, re.I):
+                    key = re.sub(r"\d+", "#", text.lower())
+                    heads.setdefault(key, []).append(p["number"])
+                continue
+            if re.fullmatch(r"(?:page|p\.|第)?\s*\d{1,4}\s*(?:页)?", text, re.I):
+                continue
+            body_lines.append((round(y0, 1), round(y1, 1), text))
+        if body_lines:
+            sig = "\n".join(t for _, _, t in sorted(body_lines))
+            if len(sig) >= 40:
+                body_sigs.setdefault(sig, []).append(p["number"])
+    duplicate_groups = [{"pages": ps, "excerpt": sig[:120]}
+                        for sig, ps in body_sigs.items() if len(ps) > 1]
+    duplicate_pages = sorted({n for g in duplicate_groups for n in g["pages"]})
+    printed_gaps = []
+    for a, b in order.get("breaks") or []:
+        if b > a + 1:
+            printed_gaps.append({"from": a, "to": b,
+                                 "missing": list(range(a + 1, min(b, a + 20)))})
+    unnumbered = []
+    if numbers and any(n is not None for n in numbers):
+        first = next(i for i, n in enumerate(numbers) if n is not None)
+        last = len(numbers) - 1 - next(i for i, n in enumerate(reversed(numbers)) if n is not None)
+        unnumbered = [i + 1 for i in range(first, last + 1) if numbers[i] is None]
+    header_gaps = []
+    for key, ps in heads.items():
+        if len(ps) >= 3:
+            ps = sorted(ps)
+            for a, b in zip(ps, ps[1:]):
+                if b > a + 1:
+                    header_gaps.append({"header": key[:80], "pages": ps[:12],
+                                        "gap": [a, b]})
+                    break
+    warning = bool(duplicate_pages or printed_gaps)
+    return {"duplicate_pages": duplicate_pages[:20],
+            "duplicate_groups": duplicate_groups[:5],
+            "printed_gaps": printed_gaps[:10],
+            "unnumbered_pages": unnumbered[:20],
+            "header_gaps": header_gaps[:10],
+            "warning": warning}
 
 
 def _vgap(a: List[float], b: List[float]) -> float:

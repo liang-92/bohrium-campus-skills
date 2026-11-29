@@ -1397,7 +1397,33 @@ def _reference_text(block: Dict[str, Any]) -> str:
             keep = [ln for ln, sz in zip(raw, sizes) if sz <= base + 0.5]
             if keep:
                 return " ".join(x.strip() for x in keep if x.strip())
-    return (block.get("text") or "").strip()
+    # Same font size on both layers defeats the size boundary.  A reference
+    # entry has a numbered skeleton ("[12] Author...") while the pasted body
+    # line does not; keep the numbered lines when both kinds are present.
+    if raw:
+        ref_lines = [ln.strip() for ln in raw
+                     if re.match(r"^\s*\[\d{1,3}\]\s+\S", ln)
+                     and len(ln.split()) >= 4]
+        if len(ref_lines) >= 2 and len(ref_lines) < len(raw):
+            return " ".join(ref_lines)
+    text = (block.get("text") or "").strip()
+    # One visual line can carry the body sentence followed by the numbered
+    # bibliography ("The coating ... [1] Smith ... [2] Doe ...").  Trim the
+    # prose prefix only when at least two numbered entries remain.
+    first = re.search(r"\[\d{1,3}\]\s+\S", text)
+    if first and first.start() > 0 and len(text[:first.start()].split()) >= 8 \
+            and len(re.findall(r"\[\d{1,3}\]", text)) >= 2:
+        return text[first.start():].strip()
+    return text
+
+
+def _body_fragment(part: str) -> bool:
+    """A prose line pasted into the bibliography, not a reference continuation."""
+    text = part.strip()
+    if not text or re.search(r"\b(19|20)\d{2}\b", text):
+        return False
+    return bool(re.match(r"(The|We|This|These|Our|Results|However|In this|Here)\b",
+                         text)) and len(text.split()) >= 8
 
 
 def find_references(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1451,7 +1477,7 @@ def find_references(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 if m:
                     entries.append({"n": len(entries) + 1, "label": m.group(1), "text": part,
                                     "page": b["page"], "block": b["id"]})
-                elif entries:
+                elif entries and not _body_fragment(part):
                     entries[-1]["text"] += " " + part
                     entries[-1]["block"] += f"+{b['id']}"
     else:
