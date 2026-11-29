@@ -4848,7 +4848,7 @@ def _parsed_steps(ctx: Ctx) -> List[Dict[str, Any]]:
 
 def _parse_quantities(line: str) -> List[Tuple[str, str, str]]:
     """`Li2S 0.92 g, P2S5 2.22 g` -> [(Li2S, 0.92 g, g), ...]."""
-    unit = (r"(?:mg/L|g/L|µg/L|ug/L|mg·L-1|g·L-1|mg/mL|g/mL|"
+    unit = (r"(mg/L|g/L|µg/L|ug/L|mg·L-1|g·L-1|mg/mL|g/mL|"
             r"wt%|vol%|mol/L|mmol/L|µmol/L|umol/L|"
             r"mg|kg|mL|µL|uL|L|mol|mmol|g|%|°C|rpm|MPa|h|min|d)")
     out = []
@@ -5010,6 +5010,9 @@ def _methods_param_table(ctx: Ctx) -> List[str]:
     seen = set()
     for p in params[:24]:
         val = str(p.get("value"))
+        unit = str(p.get("unit") or "").strip()
+        if unit and unit not in ("—", "-", "None") and val and unit not in val:
+            val = f"{val} {unit}"
         key = (str(p.get("name")), val)
         if key in seen:
             continue
@@ -5034,9 +5037,33 @@ def _methods_md(ctx: Ctx) -> str:
 
 def _step_input(st: Dict[str, Any]) -> str:
     text = " ".join(st.get("lines") or [])
+    # "称取 A，按 0.5 g/L 投加到 200 mg/L B 溶液" names two materials in one
+    # clause; the generic quantity regex would otherwise return "投加到".
+    m = re.search(r"称取\s*([^，,]{1,20})[，,]\s*按\s*"
+                  r"([0-9.]+\s*(?:g/L|mg/L|µg/L|ug/L|mg/mL|g/mL|wt%|vol%|mol/L|mmol/L))"
+                  r"\s*投加到\s*([0-9.]+\s*(?:g/L|mg/L|µg/L|ug/L|mg/mL|g/mL|wt%|vol%|mol/L|mmol/L))"
+                  r"\s*([^。；;\n]{1,24}?溶液)", text)
+    if m:
+        return f"{m.group(1).strip()} {m.group(2).strip()}、{m.group(4).strip()} {m.group(3).strip()}"
     qs = _parse_quantities(text)
-    if qs:
-        return "、".join(f"{name} {qty}".strip() for name, qty, _ in qs[:8])
+    keep = []
+    condition_units = {"°C", "rpm", "min", "h", "Hz", "mV", "MPa", "K",
+                       "目", "mm", "µm", "μm"}
+    for name, qty, unit in qs:
+        nm = re.sub(r"[（(].*?[)）]", "", name).strip()
+        nm = re.sub(r"^(?:滴加|加入|称取|称量|量取|倒进|倒进去|取)\s*", "", nm).strip()
+        if not nm or len(nm) < 2 or unit in condition_units:
+            continue
+        if re.search(r"^(?:热到|加热|干燥|过夜|辅助|编号|投加|调节|设置|升温|保温|"
+                     r"筛目|目数|氧化辅助)$", nm, re.I):
+            continue
+        if nm in ("蒸馏水", "水") and unit in ("°C",):
+            continue
+        if any(x[0] == nm and x[1] == qty for x in keep):
+            continue
+        keep.append((nm, qty))
+    if keep:
+        return "、".join(f"{name} {qty}".strip() for name, qty in keep[:8])
     # Do not infer a material from a fixed powder-processing skeleton.  A stage
     # that does not name its charge has no source-backed input to report.
     m = re.search(r"(?:input|add|charge|mix)\s*[:：]?\s*([^.;\n]{4,80})", text, re.I)
@@ -5053,9 +5080,15 @@ def _step_output(st: Dict[str, Any]) -> str:
     # Only report a product the log itself names.  A centrifuge step that says
     # "测定上清液" has a real output (the supernatant); a step that says only
     # "离心" does not, and inventing "沉淀" would be a fabricated fact.
-    products = ("上清液", "沉淀", "滤液", "滤饼", "筛下物", "过筛样品",
+    products = ("上清液", "沉淀", "滤饼", "筛下物", "过筛样品",
                 "干燥样品", "涂层", "涂膜", "固化膜", "盐雾试样", "反应液")
     found = [p for p in products if p in text]
+    # "水洗到滤液中性" mentions 滤液 but does not collect it; only a recorded
+    # collection/merge makes it an output.
+    if "滤液" in text and re.search(r"(?:收集|合并|得到|取).{0,10}滤液|滤液.{0,10}(?:收集|合并|备用)", text):
+        found.insert(0, "滤液")
+    if re.search(r"过\s*[0-9]+\s*目筛", text):
+        found.append("过筛样品")
     if found:
         return "、".join(dict.fromkeys(found))
     # The old S1..S6 product dictionary wrote "球磨粉体/压片生坯" even for a
@@ -5072,7 +5105,7 @@ def _step_condition(st: Dict[str, Any]) -> str:
         cond.append("Ar 气氛")
     elif re.search(r"\bN2\b|nitrogen", text, re.I):
         cond.append("N2 气氛")
-    for m in re.finditer(r"([0-9.]+\s*(?:rpm|°C/min|°C|MPa|min|h|Hz|mV|K|目|mm|mL))", text):
+    for m in re.finditer(r"([0-9.]+\s*(?:rpm|°C/min|°C|MPa|min|h|Hz|mV|K|目|mm|µm|μm))", text):
         cond.append(m.group(1))
     return "；".join(dict.fromkeys(cond)) or "按记录执行"
 
@@ -5104,10 +5137,34 @@ def _materials_csv(ctx: Ctx) -> str:
                     group = re.sub(r"[（(].*?[)）]", "", group).strip()
                 continue
             for name, qty, unit in _parse_quantities(txt):
+                # A condition or a verb is not a material: "热到 55 °C",
+                # "干燥过夜 60 °C", "（氧化辅助） 25 mL" are all noise.
+                name = re.sub(r"[（(].*?[)）]", "", name).strip()
+                name = re.sub(r"^(?:滴加|加入|称取|称量|量取|倒进|倒进去|取)\s*", "", name).strip()
+                if not name or len(name) < 2:
+                    continue
+                if re.search(r"^(?:热到|加热|干燥|过夜|辅助|编号|投加(?:到)?|调节|设置|"
+                             r"升温|保温|筛目|目数|氧化辅助)$", name, re.I):
+                    continue
                 if (name, qty) in seen:
                     continue
                 seen.add((name, qty))
                 rows.append([name, unit or "—", qty, txt[:120], group or "未分组"])
+            # One clause can name two materials: "称取 A，按 0.5 g/L 投加到
+            # 200 mg/L B 溶液".  Both belong in the table, with their own units.
+            m = re.search(r"称取\s*([^，,]{1,20})[，,]\s*按\s*"
+                          r"([0-9.]+\s*(?:g/L|mg/L|µg/L|ug/L|wt%|vol%|mol/L|mmol/L))"
+                          r"\s*投加到\s*([0-9.]+\s*(?:g/L|mg/L|µg/L|ug/L|wt%|vol%|mol/L|mmol/L))"
+                          r"\s*([^。；;\n]{1,24}?溶液)", txt)
+            if m:
+                a_name, a_qty = m.group(1).strip(), m.group(2).strip()
+                b_name, b_qty = m.group(4).strip(), m.group(3).strip()
+                for nm, qt in ((a_name, a_qty), (b_name, b_qty)):
+                    if (nm, qt) not in seen:
+                        seen.add((nm, qt))
+                        u = re.search(r"(g/L|mg/L|µg/L|ug/L|wt%|vol%|mol/L|mmol/L)", qt)
+                        rows.append([nm, u.group(1) if u else "—", qt, txt[:120],
+                                     group or "未分组"])
             if re.search(r"球磨罐", txt):
                 m = re.search(r"(ZrO2|[A-Za-z0-9]+)\s*([0-9.]+\s*(?:mL|L))", txt)
                 spec = m.group(2) if m else ""
