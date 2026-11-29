@@ -141,6 +141,7 @@ poppler，缺什么会在 `run.log` 和 `coverage.json` 里写明，不会静默
 | 键 | 含义 |
 |---|---|
 | `page_order.warning` | 页脚打印页码非单调/重复（重排过的 PDF），下游「见第 N 页」可能错位 |
+| `page_audit` | 独立页码审计：重复页正文、印刷页码缺口、未编号页、页眉断点；即使扫描件没有页码也能留痕 |
 | `garbled_text_layer.pages` | 字体缺 `toUnicode`、文字层是私用区码点的页；已尝试对这几页改走 OCR |
 | `image_tables` | 有 `Table N` 图注但区域内无文字层 → 表格是图片，未抽取 |
 | `figures_dropped` | 被判定为子图/装饰的块及理由 |

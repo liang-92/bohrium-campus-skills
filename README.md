@@ -18,7 +18,7 @@
 
 | # | Skill | 对应赛题 | 方法 |
 |---|---|---|---|
-| 1 | [`paper-parse`](skills/paper-parse/SKILL.md) | 阅读01 文献文档解析 | 递归 XY-cut 恢复双栏阅读顺序；按位置、跨页重复、旋转文本与 stamp 规则剔除页眉页脚；表格用引擎结构加行间隙兜底；公式、图、参考文献分别建索引；扫描件走 OCR 并标注 OCR 来源。 |
+| 1 | [`paper-parse`](skills/paper-parse/SKILL.md) | 阅读01 文献文档解析 | 递归 XY-cut 恢复双栏阅读顺序；按位置、跨页重复、旋转文本与 stamp 规则剔除页眉页脚；表格用引擎结构加行间隙兜底；公式、图、参考文献分别建索引；扫描件走 OCR 并标注 OCR 来源；另做重复页、印刷页码缺口与页眉断点的独立审计。 |
 | 2 | [`paper-translate`](skills/paper-translate/SKILL.md) | 阅读03 文献翻译 | 按块切段，保护数字、单位、引用、LaTeX 与专名；先生成锁定术语表，再逐段翻译；译后核对术语出现次数与受保护令牌，未译段落单列。 |
 | 3 | [`paper-notes`](skills/paper-notes/SKILL.md) | 阅读10 文献总结与结构化笔记 | 从摘要、方法、结果、结论中抽论文卡片；按章节生成笔记；把定义句、数值、冲突值整理成知识点；冲突并列保留并注明两种说法。 |
 | 4 | [`paper-nanopub`](skills/paper-nanopub/SKILL.md) | 阅读14 Nanopublication | 把结论句拆成原子断言；每条断言带最小引文、页码、块号与 provenance；区分过宽、因果越界、证据不足等旗标，并按证据强度校准置信度。 |
