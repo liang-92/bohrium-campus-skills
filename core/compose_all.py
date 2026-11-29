@@ -2262,7 +2262,9 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if re.search(r"\b(we|models?)\b.{0,30}\b(use|train|apply|fine-tune|adopt)\b", low) \
                     or re.search(r"\b(?:was|were)\b.{0,60}\b(induced|incubated|centrifug\w*|"
                                  r"resuspend\w*|purif\w*|lys\w*|stored?|grown|cultivat\w*|"
-                                 r"wash\w*|elut\w*|dialy[sz]\w*|express\w*)\b", low) \
+                                 r"wash\w*|elut\w*|dialy[sz]\w*|express\w*|tested|measured|"
+                                 r"recorded|prepared|conducted|performed|characteri[sz]ed|"
+                                 r"synthesis[sz]ed|fabricated)\b", low) \
                     or (re.search(r"\b(?:mM|µM|μM|°C|×\s?g|rpm|mg|mL|µL|min\b)\b", s) and
                         re.search(r"\b(?:were|was|used|using|harvest\w*|elut\w*|suspend\w*|"
                                   r"incubat\w*|centrifug\w*)\b", low)):
@@ -2352,8 +2354,10 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     have += " " + hit
                     break
     first_find = (card["findings"][0].get("text") if card["findings"] else "")
-    first_method = (card["methods"][0].get("text") if card["methods"] else "")
-    card["summary"] = cut("；".join(x for x in (first_method, first_find) if x), 180) \
+    first_method = next((x.get("text") for x in (card["methods"] or [])
+                         if x.get("text") and x.get("text") != NOT_REPORTED), "")
+    card["summary"] = cut("；".join(x for x in (first_method, first_find)
+                                   if x and x != NOT_REPORTED), 180) \
         or "材料未提供可压缩的摘要。"
 
     # The card contract asks for data / methods / contributions even when the
@@ -5496,9 +5500,20 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         _cited, _rows = _cite_placeholders(_ms_text, display_entries)
         payload_cited = _cited
         citation_rows = _rows
+        # Placeholders were resolved against this very entry list, so their
+        # inserted [n] labels are real in-text citations.  Without folding
+        # them back, the audit reports every entry as "never cited" while the
+        # rewritten manuscript plainly cites [1]-[4].
+        for row in _rows[1:]:
+            for n in re.findall(r"\[(\d{1,3})\]", row[2] if len(row) > 2 else ""):
+                cited.setdefault(str(int(n)), []).append(row[0])
     else:
         payload_cited = ""
         citation_rows = []
+
+    entry_ns = {str(e["n"]) for e in entries}
+    missing_entries = sorted(set(cited) - entry_ns, key=lambda x: int(x))
+    uncited = sorted(entry_ns - set(cited), key=lambda x: int(x))
 
     payload = {
         "entries": entries,
@@ -7599,8 +7614,18 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
         "pdf_bytes": (os.path.getsize(os.path.join(proj, "main.pdf"))
                       if proj and os.path.exists(os.path.join(proj, "main.pdf")) else 0),
     }
-    _unresolved = [f for f in fixes
-                   if re.search(r"不存在|未定义|无法恢复|待补", str(f.get("problem") or ""))]
+    _unresolved = []
+    for f in fixes:
+        problem = str(f.get("problem") or "")
+        change = str(f.get("change") or "")
+        if not re.search(r"不存在|未定义|无法恢复|待补", problem):
+            continue
+        # A fix that says it deleted/replaced the broken construct has
+        # resolved it; counting it as unresolved contradicts the final
+        # source, where the bad label no longer exists.
+        if re.search(r"删除|移除|替换|改为|已改|补上", change):
+            continue
+        _unresolved.append(f)
     if compile_info.get("ok") and not compile_info["static_check"]["problems"] \
             and not _unresolved:
         status = "complete"

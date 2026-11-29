@@ -215,6 +215,8 @@ def main_result(profile: str, doc: Dict[str, Any], payload: Dict[str, Any],
                 "in_text_citations": p.get("in_text_citations") or {},
                 "issues": p.get("issues") or {},
                 "formatted": formatted,
+                "stats": p.get("stats") or {"entries": len(entries),
+                                            "cited_keys": len(p.get("in_text_citations") or {})},
                 "bibtex": p.get("bibtex_text", "")}
 
     if profile == "intro":

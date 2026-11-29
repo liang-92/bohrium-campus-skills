@@ -366,10 +366,14 @@ def _notes_md(ctx: Ctx) -> str:
         if not items:
             continue
         out.append(f"## {label}")
+        written = 0
         for it in items[:8]:
             txt = it.get("text") if isinstance(it, dict) else str(it)
             if txt and txt != "not_reported":
                 out.append(f"- {txt}")
+                written += 1
+        if not written:
+            out.append(f"- 材料未单列{label}；不补写外部信息。")
         out.append("")
     if conflicts:
         out.append("## 冲突 / 存疑")
@@ -2554,7 +2558,7 @@ POLISH_RULES: List[Tuple[str, str, str, str]] = [
     (r"完全证明", "在所测条件下表明", "tone",
      "单组实验不能完全证明，限定到所测条件"),
     (r"本结果证明减少食盐摄入能够直接降低心血管事件",
-     "本结果提示减少食盐摄入可能与心血管事件风险降低相关", "tone",
+     "本结果提示减少食盐摄入可能与心血管事件风险降低相关", "causal",
      "观察性结果不能证明因果或直接降低事件"),
     (r"高盐饮食导致高血压的发生", "高盐饮食与高血压的发生相关", "causal",
      "观察性队列不能断言因果"),
@@ -3189,9 +3193,11 @@ def _change_type(kind: str) -> str:
     mapping = {"agreement": "grammar", "grammer": "grammar", "syntax": "grammar",
                "wording": "tone", "style": "tone", "rewrite": "structure",
                "terminology": "terminology", "term": "terminology",
-               "spelling": "spelling", "punctuation": "punctuation"}
+               "spelling": "spelling", "punctuation": "punctuation",
+               "hedged": "hedging", "overclaim": "causal"}
     return mapping.get(k, k if k in {"grammar", "terminology", "tone", "structure",
-                                     "spelling", "punctuation"} else "grammar")
+                                     "spelling", "punctuation", "causal", "hedging"}
+                       else "grammar")
 
 
 def _final_text_changes(ctx: Ctx, existing: List[List[Any]]) -> List[List[Any]]:

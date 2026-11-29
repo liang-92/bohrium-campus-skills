@@ -658,9 +658,20 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         _cited, _rows = _cite_placeholders(_ms_text, display_entries)
         payload_cited = _cited
         citation_rows = _rows
+        # Placeholders were resolved against this very entry list, so their
+        # inserted [n] labels are real in-text citations.  Without folding
+        # them back, the audit reports every entry as "never cited" while the
+        # rewritten manuscript plainly cites [1]-[4].
+        for row in _rows[1:]:
+            for n in re.findall(r"\[(\d{1,3})\]", row[2] if len(row) > 2 else ""):
+                cited.setdefault(str(int(n)), []).append(row[0])
     else:
         payload_cited = ""
         citation_rows = []
+
+    entry_ns = {str(e["n"]) for e in entries}
+    missing_entries = sorted(set(cited) - entry_ns, key=lambda x: int(x))
+    uncited = sorted(entry_ns - set(cited), key=lambda x: int(x))
 
     payload = {
         "entries": entries,

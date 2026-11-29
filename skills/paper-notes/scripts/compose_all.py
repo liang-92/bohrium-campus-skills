@@ -808,7 +808,9 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if re.search(r"\b(we|models?)\b.{0,30}\b(use|train|apply|fine-tune|adopt)\b", low) \
                     or re.search(r"\b(?:was|were)\b.{0,60}\b(induced|incubated|centrifug\w*|"
                                  r"resuspend\w*|purif\w*|lys\w*|stored?|grown|cultivat\w*|"
-                                 r"wash\w*|elut\w*|dialy[sz]\w*|express\w*)\b", low) \
+                                 r"wash\w*|elut\w*|dialy[sz]\w*|express\w*|tested|measured|"
+                                 r"recorded|prepared|conducted|performed|characteri[sz]ed|"
+                                 r"synthesis[sz]ed|fabricated)\b", low) \
                     or (re.search(r"\b(?:mM|µM|μM|°C|×\s?g|rpm|mg|mL|µL|min\b)\b", s) and
                         re.search(r"\b(?:were|was|used|using|harvest\w*|elut\w*|suspend\w*|"
                                   r"incubat\w*|centrifug\w*)\b", low)):
@@ -898,8 +900,10 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     have += " " + hit
                     break
     first_find = (card["findings"][0].get("text") if card["findings"] else "")
-    first_method = (card["methods"][0].get("text") if card["methods"] else "")
-    card["summary"] = cut("；".join(x for x in (first_method, first_find) if x), 180) \
+    first_method = next((x.get("text") for x in (card["methods"] or [])
+                         if x.get("text") and x.get("text") != NOT_REPORTED), "")
+    card["summary"] = cut("；".join(x for x in (first_method, first_find)
+                                   if x and x != NOT_REPORTED), 180) \
         or "材料未提供可压缩的摘要。"
 
     # The card contract asks for data / methods / contributions even when the

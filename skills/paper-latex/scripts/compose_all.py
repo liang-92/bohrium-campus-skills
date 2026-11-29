@@ -356,8 +356,18 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
         "pdf_bytes": (os.path.getsize(os.path.join(proj, "main.pdf"))
                       if proj and os.path.exists(os.path.join(proj, "main.pdf")) else 0),
     }
-    _unresolved = [f for f in fixes
-                   if re.search(r"不存在|未定义|无法恢复|待补", str(f.get("problem") or ""))]
+    _unresolved = []
+    for f in fixes:
+        problem = str(f.get("problem") or "")
+        change = str(f.get("change") or "")
+        if not re.search(r"不存在|未定义|无法恢复|待补", problem):
+            continue
+        # A fix that says it deleted/replaced the broken construct has
+        # resolved it; counting it as unresolved contradicts the final
+        # source, where the bad label no longer exists.
+        if re.search(r"删除|移除|替换|改为|已改|补上", change):
+            continue
+        _unresolved.append(f)
     if compile_info.get("ok") and not compile_info["static_check"]["problems"] \
             and not _unresolved:
         status = "complete"
