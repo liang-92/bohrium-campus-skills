@@ -416,6 +416,15 @@ def build_blocks(pages: List[Dict[str, Any]], body_size: float) -> List[Dict[str
         for ln in lines:
             if not clean_text(ln["text"]):
                 continue
+            # A known section label or the page-1 title must stay a one-line
+            # block; 400-dpi OCR lines would otherwise merge it into the body.
+            if current and current[-1].get("heading_hint"):
+                flush("heading-end", {"prev": current[-1]["text"], "next": ln["text"]})
+            if ln.get("heading_hint"):
+                if current:
+                    flush("heading-start", {"prev": current[-1]["text"], "next": ln["text"]})
+                current = [ln]
+                continue
             if not current:
                 current = [ln]
                 continue

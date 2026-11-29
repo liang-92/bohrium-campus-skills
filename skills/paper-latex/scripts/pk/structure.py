@@ -584,6 +584,20 @@ def split_ocr_sections(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for b in blocks:
         t = b.get("text") or ""
+        # OCR word boxes preserve each line, so a standalone section label
+        # arrives as a short body block instead of the one-slab long block.
+        if b.get("engine") == "ocr" and len(t.strip()) <= 80 and re.fullmatch(
+                r"(?:abstract|introduction|background|related work|keywords|"
+                r"materials? and methods?|methods?|experimental(?: section)?|"
+                r"results(?: and discussion)?|discussion|conclusions?|references|"
+                r"acknowledg(?:e)?ments|appendix)\s*[:.]?", t.strip(), re.I):
+            hb = dict(b)
+            hb["type"] = "heading"
+            hb["level"] = 2
+            hb["size"] = (b.get("size") or 10.0) + 1.0
+            hb["lines"] = 1
+            out.append(hb)
+            continue
         if b.get("engine") != "ocr" or len(t) < 220:
             out.append(b)
             continue

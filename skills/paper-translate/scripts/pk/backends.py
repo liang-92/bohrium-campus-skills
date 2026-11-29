@@ -1076,7 +1076,7 @@ def ocr_lines(png: bytes, lang: str = "eng", page_width: float = 0,
             out.append({"text": " ".join(w["text"] for w in run),
                         "bbox": [round(x0 * sx, 2), round(y0 * sy, 2),
                                  round(x1 * sx, 2), round(y1 * sy, 2)],
-                        "size": round(max(1.0, (y1 - y0) * sy), 2),
+                        "size": 10.0,
                         "bold": False, "italic": False, "font": ""})
     return out
 

@@ -50,13 +50,19 @@ def _clean_ocr(text: str) -> str:
     rep = [
         (r"(?<=\d)\s*\.\s+(?=\d)", "."),          # 0. A2 -> 0.42
         (r"(?<=\d)\s*\.\s+(?=%)", "."),           # 3. 2% -> 3.2%
+        (r"(?<=\b0)\+(?=0\d)", "."),                # 0+021 -> 0.021
         (r"\s+([,.;:%)\]])", r"\1"),
         (r"([(\[])\s+", r"\1"),
         (r"\bimoditied\b", "modified"),
+        (r"\bstabibity\b", "stability"),
         (r"\bd[ée]egree\b", "degree"),
+        (r"\bdegfees\b", "degrees"),
         (r"\bgubstitution\b", "substitution"),
         (r"\bmictom[ée]tre\b", "micrometre"),
         (r"\bMictom[ée]tre\b", "Micrometre"),
+        (r"\btrom\b", "from"),
+        (r"\bevaluaUon\b", "evaluation"),
+        (r"\bIO\s*s-l\b", "10 s^-1"),
         (r"\bnoil\b", "oil"),
     ]
     for pat, repl in rep:
@@ -64,6 +70,12 @@ def _clean_ocr(text: str) -> str:
     # OCR sometimes drops the r in "corn starch"; only repair that exact
     # phrase, never a bare "com".
     text = re.sub(r"\bcom\s+starch\b", "corn starch", text, flags=re.I)
+    # A marginal roman numeral can be glued to the last line of a heading
+    # ("Materials and method i"); strip it only when the rest is a section label.
+    text = re.sub(r"^(?i:((?:abstract|introduction|background|related work|keywords|"
+                  r"materials? and methods?|methods?|results(?: and discussion)?|"
+                  r"discussion|conclusions?|references))\s+[ivxlcdm])$", r"\1",
+                  text, flags=re.I)
     return text
 
 
@@ -114,6 +126,21 @@ def _ocr_pages(pdf_path: str, pages: List[Dict[str, Any]], lang: str = "eng",
                 lines.append({"text": ln, "bbox": [0, round(y, 2), p["width"], round(y + 10, 2)],
                               "size": 10.0, "bold": False, "italic": False})
                 y += 11
+        # A page-number glyph ("i", "2") is not body text.  Drop a short
+        # roman/numeric line in the top or bottom margin; a bare roman glyph
+        # elsewhere is a stray marker and is dropped too.
+        fixed = []
+        for ln in lines:
+            t = str(ln.get("text") or "").strip()
+            y0, y1 = float(ln["bbox"][1]), float(ln["bbox"][3])
+            margin = y0 < float(p["height"]) * 0.08 or y1 > float(p["height"]) * 0.92
+            if len(t) <= 3 and re.fullmatch(r"[ivxlcdm]+", t, re.I):
+                continue
+            if margin and len(t) <= 3 and re.fullmatch(r"[ivxlcdm]+|\d+", t, re.I):
+                continue
+            fixed.append(ln)
+        lines = fixed
+        text = "\n".join(str(ln.get("text") or "") for ln in lines)
         p["lines"] = lines
         p["chars"] = len(text)
         p["filled_by"] = "ocr"
@@ -237,8 +264,30 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
     body = layout.body_font_size(pages)
     for p in pages:
         layout.order_page(p)
+    # Tell the block builder which OCR lines are structural, before it merges
+    # them into paragraphs: section labels and page 1's first line (title).
+    for p in pages:
+        for i, ln in enumerate(p.get("lines") or []):
+            t = re.sub(r"\s+", " ", str(ln.get("text") or "")).strip()
+            if not t:
+                continue
+            if p["number"] == 1 and i == 0:
+                ln["heading_hint"] = True
+            elif len(t) <= 80 and re.fullmatch(
+                    r"(?:abstract|introduction|background|related work|keywords|"
+                    r"materials? and methods?|methods?|experimental(?: section)?|"
+                    r"results(?: and discussion)?|discussion|conclusions?|references|"
+                    r"acknowledg(?:e)?ments|appendix)\s*[:.]?", t, re.I):
+                ln["heading_hint"] = True
 
     blocks = layout.build_blocks(pages, body)
+    # On a scanned page the OCR line has no font size; the first non-header
+    # block of page 1 is the title.  Promote it before metadata runs.
+    if blocks and blocks[0].get("page") == 1 and blocks[0].get("type") == "body":
+        blocks[0]["type"] = "heading"
+        blocks[0]["level"] = 1
+        blocks[0]["size"] = (blocks[0].get("size") or body or 10.0) + 4.0
+        blocks[0]["lines"] = 1
     # `Abstract The structure ...` is a heading the size test cannot see.
     blocks = structure.split_inline_headings(blocks, body)
     blocks = structure.split_tail_headings(blocks)
@@ -323,6 +372,21 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
     formulas = structure.find_formulas(blocks)
     references = structure.find_references(blocks)
     meta = structure.extract_metadata(pages, blocks, body)
+    # A scan has no font metadata for the title; the first block is the title
+    # and its text is complete, so do not report `not_reported` here.
+    if str(meta.get("title") or "").strip() in ("", "not_reported") and blocks:
+        first = blocks[0]
+        if first.get("page") == 1 and first.get("type") == "heading":
+            meta["title"] = re.sub(r"\s+", " ", first.get("text") or "").strip()
+            meta["title_block"] = first.get("id")
+    # The abstract collector walks page strings; on OCR pages the next heading
+    # can sit in the same string.  Cut at the first section boundary.
+    ab = str(meta.get("abstract") or "")
+    ab = re.split(r"(?i)\b(?:materials? and methods?|methods?|introduction|keywords|"
+                  r"results|discussion|conclusions?|references)\b", ab, maxsplit=1)[0]
+    meta["abstract"] = ab.strip(" \n\t")
+    # The title collector can glue the first section label onto the title.
+    meta["title"] = re.sub(r"\s+(?:Abstract|摘要)$", "", str(meta.get("title") or "")).strip()
 
     for b in blocks:
         b["locator"] = locator(b)

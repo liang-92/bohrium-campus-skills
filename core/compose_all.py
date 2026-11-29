@@ -908,9 +908,20 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if _idx is not None:
             _heads = []
             for b in _pg1[_idx:]:
+                _bt = re.sub(r"\s+", " ", b.get("text") or "").strip()
                 if (b.get("type") or "") != "heading":
+                    # A title's second line can be a short body block ("Properties")
+                    # before the Abstract heading.  Keep only a title-like tail.
+                    if _heads and len(_bt.split()) <= 6 and not re.search(r"[.!?。！？]$", _bt) \
+                            and len(_bt) <= 80 and not re.search(r"\b[A-Z]\.", _bt):
+                        _heads.append(_bt)
+                        continue
                     break
-                _heads.append(re.sub(r"\s+", " ", b.get("text") or "").strip())
+                if re.fullmatch(r"(?:abstract|摘要|introduction|引言|keywords|关键词|"
+                                r"materials? and methods?|results?|discussion|conclusions?|"
+                                r"references?|参考文献)\s*[:.]?", _bt, re.I):
+                    break
+                _heads.append(_bt)
             _joined = " ".join(x for x in _heads if x)
             if 20 <= len(_joined) <= 300 and not re.search(r"(therefore|however)", _joined, re.I):
                 d["meta"]["title"] = _joined
@@ -922,10 +933,12 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                               r"Composites|Technology|China|Beijing|Tianjin|Shanghai|School)",
                               str(x), re.I)]
     d["meta"]["authors"] = _auth
-    if not d["source"].get("has_text_layer"):
+    if not d["source"].get("has_text_layer") and \
+            str(d["meta"].get("title") or "").strip() in ("", "not_reported"):
         # Without a text layer the title can only come from OCR glue, which is
         # exactly the "Conventional ecipitation … Court" mess.  Report that the
-        # title was not recovered instead of publishing that as a title.
+        # title was not recovered instead of publishing that as a title.  A
+        # clean OCR title (length, no body sentence) is already better evidence.
         d["meta"]["title"] = "not_reported"
     # Two-column OCR glue produced titles like "… COF Membrane for Brine
     # Lithium Extraction therefore dominates the eco… ecipitation".  A title
