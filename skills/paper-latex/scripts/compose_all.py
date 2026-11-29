@@ -761,6 +761,10 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
     # A deleted citation can strand a conjunction: `\eqref{a} and gives`.
     src = re.sub(r"(\\eqref\{[^}]+\})\s+and\s+(?=gives|shows|yields|results|is|are)",
                  r"\1 ", src)
+    # Removing `\eqref{...}` from "referenced in \eqref{x} for cross-checking"
+    # left "referenced in for cross-checking"; repair the stranded preposition.
+    src = re.sub(r"\breferenced\s+in\s+for\s+", "referenced for ", src, flags=re.I)
+    src = re.sub(r"\bin\s+for\s+(?=cross[- ]check)", "for ", src, flags=re.I)
 
     # 5b. same for \ref/\autoref/\pageref.  The target may live in a file that
     # was never shipped, so the reference is reported rather than silently

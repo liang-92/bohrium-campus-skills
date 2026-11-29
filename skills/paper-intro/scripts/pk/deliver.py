@@ -4242,9 +4242,24 @@ def _refs_gbt(ctx: Ctx) -> str:
         # removal and GB/T author truncation; re-parsing the .bib here would
         # undo all three (W./J. titles, twin records, @misc shown as [J]).
         out = ["# GB/T 7714—2015 顺序编码制", ""]
-        out += [f"[{i}] {x}" for i, x in enumerate(formatted, 1)]
+        seen: Dict[str, int] = {}
+        kept_types = []
+        for i, x in enumerate(formatted, 1):
+            text = re.sub(r"\[S\]\.\s*,", "[S].", str(x)).strip()
+            e = payload_entries[i - 1] if i - 1 < len(payload_entries) else {}
+            sig = (str(e.get("doi") or "").lower().strip() or
+                   "|".join(str(e.get(k) or "").lower().strip()
+                            for k in ("venue", "year", "volume", "issue", "pages")))
+            if sig and sig in seen:
+                out.append(f"[{i}] 与 [{seen[sig]}] 重复：同 DOI/题名与年卷期，"
+                           f"正文保留原编号，不再重复著录。")
+                continue
+            if sig:
+                seen[sig] = i
+            out.append(f"[{i}] {text}")
+            kept_types.append(str(e.get("type") or "J"))
         if payload_entries:
-            out += _gbt_tail([str(e.get("type") or "J") for e in payload_entries],
+            out += _gbt_tail(kept_types or [str(e.get("type") or "J") for e in payload_entries],
                              [(e.get("n") or i, e.get("doi"))
                               for i, e in enumerate(payload_entries, 1)])
         return "\n".join(out)

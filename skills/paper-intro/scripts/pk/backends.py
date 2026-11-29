@@ -1005,6 +1005,82 @@ def ocr_image(png: bytes, lang: str = "eng", min_chars: int = 20) -> str | None:
     return None
 
 
+def ocr_lines(png: bytes, lang: str = "eng", page_width: float = 0,
+              page_height: float = 0) -> List[Dict[str, Any]]:
+    """Group OCR word boxes into visual lines on the page's point grid.
+
+    Plain OCR returns one slab per page: every paragraph arrives as one string
+    and a two-column page reads as one column.  The word boxes carry enough
+    geometry to rebuild the lines the reader actually sees -- cluster by the
+    vertical centre, split a cluster where a wide horizontal gap separates two
+    columns, and scale the pixel boxes back to PDF points so the normal block
+    builder can run its own layout pass on the result.
+    """
+    rows = ocr_words(png, lang)
+    if not rows:
+        return []
+    img_w = img_h = 0
+    try:
+        if png[:8] == b"\x89PNG\r\n\x1a\n":
+            img_w = int.from_bytes(png[16:20], "big")
+            img_h = int.from_bytes(png[20:24], "big")
+    except Exception:
+        return []
+    sx = (page_width / img_w) if (img_w and page_width) else 1.0
+    sy = (page_height / img_h) if (img_h and page_height) else 1.0
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            x, y = float(r.get("x") or 0), float(r.get("y") or 0)
+            w, h = float(r.get("w") or 0), float(r.get("h") or 0)
+        except Exception:
+            continue
+        text = str(r.get("text") or "").strip()
+        if not text or w <= 0 or h <= 0:
+            continue
+        items.append({"text": text, "x": x, "y": y, "w": w, "h": h, "yc": y + h / 2.0})
+    if not items:
+        return []
+    heights = sorted(z["h"] for z in items)
+    med_h = heights[len(heights) // 2] or 12.0
+    tol = max(3.0, med_h * 0.6)
+    clusters: List[Dict[str, Any]] = []
+    for z in sorted(items, key=lambda z: (z["yc"], z["x"])):
+        best, best_d = None, 1e9
+        for cl in clusters:
+            d = abs(z["yc"] - cl["yc"])
+            if d < best_d:
+                best, best_d = cl, d
+        if best is not None and best_d <= tol:
+            n = len(best["items"])
+            best["yc"] = (best["yc"] * n + z["yc"]) / (n + 1)
+            best["items"].append(z)
+        else:
+            clusters.append({"yc": z["yc"], "items": [z]})
+    # A gap wider than this is a column rule, not a space between words.
+    gap_limit = max(18.0, (page_width or img_w) * 0.05)
+    out: List[Dict[str, Any]] = []
+    for cl in sorted(clusters, key=lambda c: c["yc"]):
+        words = sorted(cl["items"], key=lambda z: z["x"])
+        runs: List[List[Dict[str, Any]]] = [[words[0]]]
+        for prev, cur in zip(words, words[1:]):
+            if cur["x"] - (prev["x"] + prev["w"]) > gap_limit:
+                runs.append([cur])
+            else:
+                runs[-1].append(cur)
+        for run in runs:
+            x0 = min(w["x"] for w in run)
+            x1 = max(w["x"] + w["w"] for w in run)
+            y0 = min(w["y"] for w in run)
+            y1 = max(w["y"] + w["h"] for w in run)
+            out.append({"text": " ".join(w["text"] for w in run),
+                        "bbox": [round(x0 * sx, 2), round(y0 * sy, 2),
+                                 round(x1 * sx, 2), round(y1 * sy, 2)],
+                        "size": round(max(1.0, (y1 - y0) * sy), 2),
+                        "bold": False, "italic": False, "font": ""})
+    return out
+
+
 def ocr_words(png: bytes, lang: str = "eng") -> List[Dict[str, Any]]:
     """OCR that also returns word boxes, for ruled/image tables.
 

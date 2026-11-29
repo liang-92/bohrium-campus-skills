@@ -843,6 +843,18 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     card["limitations"] = pack(bullets["limitation"], "limitation", 6)
     card["contributions"] = pack(bullets["contribution"], "contribution", 6)
     card["methods"] = pack(bullets["method"], "method", 6)
+    # A result sentence that happens to contain "randomized" or "measured" is
+    # not a procedure.  The old card listed "The treatment significantly
+    # lowered..." under Methods and copied the Abstract claim without a caveat.
+    card["methods"] = [x for x in card.get("methods") or []
+                       if not re.search(r"\b(?:significantly|proves?|demonstrat\w*|"
+                                        r"no generalization|dataset compares)\b",
+                                        str(x.get("text") or ""), re.I)
+                       or re.search(r"\b(?:was|were)\s+(?:measured|tested|recorded|collected)\b",
+                                    str(x.get("text") or ""), re.I)]
+    if not card["methods"]:
+        card["methods"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
+                            "section": "not_reported"}]
     card["data"] = pack(bullets["data"], "data", 6)
     # Numbers that exist only inside a table still belong to the note.  Without
     # this row the card said data=not_reported while the paper's Results table
@@ -930,6 +942,13 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                   r"(?:support|show|indicate|suggest|demonstrate)\b",
                                   r"\b(?:we|this work|this study)\b.{0,30}"
                                   r"\b(?:provide|establish|identify|show|demonstrate|found)\b",
+                                  # The abstract's aim sentence is the paper's
+                                  # stated contribution even when no "we
+                                  # conclude" sentence exists.  Keep it evidence-bound.
+                                  r"\b(?:this|the present)\b.{0,30}"
+                                  r"\b(?:study|work|paper)\b.{0,40}"
+                                  r"\b(?:investigat|prepare|develop|evaluat|propos|present|report|"
+                                  r"enrol|follow|compar|assess|test)\b",
                                   r"\b(?:conclusion|therefore|thus)\b"], 3)
 
     section_notes = []

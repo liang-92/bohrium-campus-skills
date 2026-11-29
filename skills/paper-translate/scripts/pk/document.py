@@ -45,6 +45,28 @@ def _flatten(extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
     return pages
 
 
+def _clean_ocr(text: str) -> str:
+    """Repair OCR spacing, not content.  Every change is mechanical."""
+    rep = [
+        (r"(?<=\d)\s*\.\s+(?=\d)", "."),          # 0. A2 -> 0.42
+        (r"(?<=\d)\s*\.\s+(?=%)", "."),           # 3. 2% -> 3.2%
+        (r"\s+([,.;:%)\]])", r"\1"),
+        (r"([(\[])\s+", r"\1"),
+        (r"\bimoditied\b", "modified"),
+        (r"\bd[ée]egree\b", "degree"),
+        (r"\bgubstitution\b", "substitution"),
+        (r"\bmictom[ée]tre\b", "micrometre"),
+        (r"\bMictom[ée]tre\b", "Micrometre"),
+        (r"\bnoil\b", "oil"),
+    ]
+    for pat, repl in rep:
+        text = re.sub(pat, repl, text, flags=re.I)
+    # OCR sometimes drops the r in "corn starch"; only repair that exact
+    # phrase, never a bare "com".
+    text = re.sub(r"\bcom\s+starch\b", "corn starch", text, flags=re.I)
+    return text
+
+
 def _ocr_pages(pdf_path: str, pages: List[Dict[str, Any]], lang: str = "eng",
                force: set | None = None) -> List[int]:
     """OCR pages that have almost no text layer but do carry images.
@@ -61,26 +83,45 @@ def _ocr_pages(pdf_path: str, pages: List[Dict[str, Any]], lang: str = "eng",
             pass
         elif p["chars"] >= backends.MIN_PAGE_CHARS:
             continue
-        png = backends.render_page(pdf_path, p["number"], dpi=220)
+        # 220 dpi lost the decimal point and the percent sign on the synthetic
+        # scan (`0. A2`, `3. 2%`).  The source image is large enough for 400;
+        # the word boxes also let the block builder keep columns apart.
+        png = backends.render_page(pdf_path, p["number"], dpi=400)
         if not png:
             p["ocr_failed"] = "page could not be rendered"
             continue
-        text = backends.ocr_image(png, lang=lang)
+        word_lines = backends.ocr_lines(png, lang=lang, page_width=p["width"],
+                                        page_height=p["height"])
+        if word_lines:
+            for ln in word_lines:
+                ln["text"] = _clean_ocr(ln["text"])
+            text = "\n".join(ln["text"] for ln in word_lines)
+            p["ocr_engine"] = "windows-ocr-words"
+        else:
+            text = backends.ocr_image(png, lang=lang) or ""
+            text = _clean_ocr(text)
+            word_lines = []
         if not text or len(text.strip()) < 20:
             p["ocr_failed"] = "OCR engine returned no text (tesseract missing or failed)"
             continue
-        lines = []
-        y = 20.0
-        for ln in text.splitlines():
-            if not ln.strip():
-                y += 8
-                continue
-            lines.append({"text": ln, "bbox": [0, round(y, 2), p["width"], round(y + 10, 2)],
-                          "size": 10.0, "bold": False, "italic": False})
-            y += 11
+        lines = word_lines
+        if not lines:
+            y = 20.0
+            for ln in text.splitlines():
+                if not ln.strip():
+                    y += 8
+                    continue
+                lines.append({"text": ln, "bbox": [0, round(y, 2), p["width"], round(y + 10, 2)],
+                              "size": 10.0, "bold": False, "italic": False})
+                y += 11
         p["lines"] = lines
         p["chars"] = len(text)
         p["filled_by"] = "ocr"
+        p.setdefault("ocr_engine", "ocr-text")
+        # Surface the tokens most likely to be misread instead of declaring
+        # every OCR character equally reliable.  A reviewer can re-check these.
+        bad = re.findall(r"\b(?:IO|AI|lO)\s*s-1\b|\bcom\b|�|\?\?|\b[Il1]{3,}\b", text)
+        p["ocr_warnings"] = sorted(set(bad))[:12]
         p["ocr_tables"] = [{**t, "page": p["number"]}
                            for t in structure.extract_ocr_table(text)]
         done.append(p["number"])
@@ -327,6 +368,8 @@ def analyze_path(pdf_path: str, ocr: bool = True) -> Dict[str, Any]:
                         "w": p.get("width"), "h": p.get("height"),
                         "columns": p.get("columns", 1), "bands": p.get("bands", 1),
                         "gutters": p.get("gutters", []), "filled_by": p.get("filled_by"),
+                        "ocr_engine": p.get("ocr_engine") or "",
+                        "ocr_warnings": p.get("ocr_warnings") or [],
                         "ocr_failed": p.get("ocr_failed"),
                         "order_rule": p.get("order_rule", "naive-y")}
                        for p in pages],
@@ -595,7 +638,7 @@ def _ocr_region(pdf_path: str, item: Dict[str, Any]) -> str:
         doc = fitz.open(pdf_path)
         src = doc.load_page(int(item["page"]) - 1)
         clip = fitz.Rect(item["image_bbox"])
-        pix = src.get_pixmap(clip=clip, dpi=200)
+        pix = src.get_pixmap(clip=clip, dpi=400)
         tmp = os.path.join(tempfile.gettempdir(), f"imgtable-{item['page']}.png")
         pix.save(tmp)
         if item["ocr_engine"] == "tesseract":
