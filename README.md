@@ -27,7 +27,7 @@
 | 7 | [`paper-refs`](skills/paper-refs/SKILL.md) | 写作04 参考文献与引用管理 | 解析 bib/正文条目；按 DOI、题名、年卷期识别重复；核对正文引用与条目一一对应；按 GB/T 7714 或 APA 渲染，缺字段写进 `field_report`。 |
 | 8 | [`paper-intro`](skills/paper-intro/SKILL.md) | 写作08 引言与相关工作写作 | 先抽材料中的事实、引用与自述局限；再组问题、空白、本文如何回应三段式；每个事实与引用带块锚点；材料没有的数值不写入。 |
 | 9 | [`paper-methods`](skills/paper-methods/SKILL.md) | 写作09 方法与实验章节写作 | 按日志时间顺序切阶段；识别操作、输入物料、输出产物、判断条件；参数按名称、数值、单位分列；只报日志明确写出的产物，不套用固定工序模板。 |
-| 10 | [`paper-latex`](skills/paper-latex/SKILL.md) | 写作13 LaTeX 写作与编译 | 静态检查环境、括号、列数、引用与标签；能修的直接修，不能修的写诊断；用本地工具链真实编译，记录尝试、错误与修复；中文文档走 ctex/xelatex。 |
+| 10 | [`paper-latex`](skills/paper-latex/SKILL.md) | 写作13 LaTeX 写作与编译 | 静态检查环境、括号、列数、引用与标签；能修的直接修，不能修的写诊断；用 TeX 工具链真实编译，记录尝试、错误与修复；中文文档走 ctex/xelatex。 |
 
 ## 三、运行方式
 
