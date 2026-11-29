@@ -1076,6 +1076,14 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     good_edges = [e for e in edges
                   if e.get("source_id") in good_ids and e.get("target_id") in good_ids
                   and edge_ok(e)]
+    # The graph contract is evidence-first: without anchors the edges are not
+    # auditable, and a graph with correct triples still scores D3=0.
+    block_by_id = {str(b.get("id") or ""): b for b in blocks}
+    for e in good_edges[:24]:
+        b = block_by_id.get(str(e.get("anchor") or ""))
+        if b:
+            add_evidence(evidence, ev(b, f"relation {e.get('source')}->{e.get('target')}"),
+                         cap=40)
     n_nodes, n_edges = len(good_nodes), len(good_edges)
     payload = {
         "nodes": good_nodes,

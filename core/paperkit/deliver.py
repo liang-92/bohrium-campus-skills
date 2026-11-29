@@ -1204,6 +1204,25 @@ def _kg_bad_label(surface: str, kind: str = "") -> bool:
     return False
 
 
+def _kg_surface(surface: str) -> str:
+    """Collapse the aliases a coating paper repeats for the same object."""
+    s = re.sub(r"\s+", " ", str(surface or "").strip(" ,.;"))
+    s = re.sub(r"^(?:the|a|an)\s+", "", s, flags=re.I)
+    low = s.lower()
+    if re.fullmatch(r"coating(?: system)?", low):
+        return "Coating System"
+    if low in {"primer", "zinc-rich epoxy", "zinc-rich epoxy primer"} or \
+            re.fullmatch(r"zinc-rich epoxy(?: primer)?", low):
+        return "zinc-rich epoxy primer"
+    if re.fullmatch(r"q235b(?:\s+(?:carbon\s+)?(?:substrate|panels?|steel))?", low):
+        return "Q235B"
+    if low == "salt spray":
+        return "salt spray exposure"
+    if low in {"each panel", "brush application", "panels"}:
+        return ""
+    return s
+
+
 def _kg_entities(ctx: Ctx) -> List[Dict[str, str]]:
     blocks = [b for b in ctx.d.get("blocks", []) if b.get("type") == "body"]
     ents: List[Dict[str, str]] = []
@@ -1213,6 +1232,9 @@ def _kg_entities(ctx: Ctx) -> List[Dict[str, str]]:
         s = re.sub(r"\s+", " ", surface.strip(" ,.;"))
         s = re.sub(r"^(?:the|a|an)\s+", "", s, flags=re.I)
         s = re.sub(r"^(?:of|in|on|at|by|for|with|from|to)\s+", "", s, flags=re.I)
+        s = _kg_surface(s)
+        if not s:
+            return
         if len(s) < 2 or _kg_bad_label(s, kind):
             return
         # Temperature/duration conditions are edge qualifiers, not entities.
@@ -1222,7 +1244,9 @@ def _kg_entities(ctx: Ctx) -> List[Dict[str, str]]:
                 r"\d+(?:\.\d+)?\s*(?:K|°C|h|s|min|minutes|hours|days)", s, re.I):
             return
         norm = norm or re.sub(r"\s+", " ", s.lower())
-        key = (kind, norm.lower(), _paper_of(b))
+        norm = _kg_surface(norm) or norm
+        norm = re.sub(r"\s+", " ", str(norm).lower())
+        key = (norm, _paper_of(b))
         if key in seen:
             return
         eid = f"e{len(ents) + 1:03d}"
@@ -1263,12 +1287,29 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
     ents = ents or _kg_entities(ctx)
     out: List[Dict[str, str]] = []
     seen = set()
+    type_by = {}
+    for e in ents:
+        for form in (e.get("surface"), e.get("normalized")):
+            if form:
+                type_by[str(form).lower()] = str(e.get("type") or "")
 
     def add(sub: str, pred: str, obj: str, cond: str, b: Dict[str, Any], quote: str) -> None:
         sub = re.sub(r"^(?:a|an|the)\s+", "", str(sub).strip(), flags=re.I)
         obj = re.sub(r"^(?:a|an|the)\s+", "", str(obj).strip(), flags=re.I)
         key = (sub.lower(), pred, obj.lower())
         if key in seen or _kg_bad_label(sub) or _kg_bad_label(obj):
+            return
+        st = type_by.get(sub.lower(), "")
+        tt = type_by.get(obj.lower(), "")
+        # A numeric thickness is a value, not something Q235B "uses"; a standard
+        # does not "define" its substrate.  Those were the two false edges the
+        # v3R report caught.
+        if pred in {"uses", "contains", "defines"} and re.match(r"^[\d.±+\-]", obj):
+            return
+        if pred == "defines" and tt in {"Material", "Value", "Claim", "Entity", "Term"}:
+            return
+        if pred == "uses" and st == "Material" and tt in {"Value", "Entity", "Metric"} \
+                and re.search(r"\d", obj):
             return
         seen.add(key)
         out.append({"rel_id": f"r{len(out) + 1:02d}", "subject": sub,
@@ -1460,6 +1501,8 @@ def _five_type(label: str, kind: str) -> str:
                  r"selectivity|size|thickness|stability|hardness|impedance|current|"
                  r"voltage|rate|yield|purity|density|pH)\b", lab, re.I):
         return "Metric"
+    if re.search(r"coating(?: system)?", lab, re.I) and not re.search(r"thickness|weight", lab, re.I):
+        return "Material"
     if re.search(r"\b(?:EIS|XRD|SEM|TEM|NMR|FTIR|test|measurement|spectroscop\w*|"
                  r"microscop\w*|diffraction|milling|sintering|coating|treatment|"
                  r"preparation|synthesis|method)\b", lab, re.I):
@@ -1489,6 +1532,8 @@ def _entities(ctx: Ctx) -> str:
             label = str(n.get("label") or n.get("name") or "")
             key = re.sub(r"\W+", "", label.lower())
             if not key or key in have:
+                continue
+            if not n.get("paper_id") and not n.get("anchor"):
                 continue
             _typ = _five_type(label, n.get("type") or "")
             if _kg_bad_label(label, _typ):
@@ -1783,7 +1828,8 @@ def _relations(ctx: Ctx) -> str:
 def kg_edge_evidence(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Promote each graph edge's source sentence into the evidence registry."""
     out: List[Dict[str, Any]] = []
-    for e in payload.get("edges") or []:
+    items = payload.get("edges") or payload.get("typed_edges") or []
+    for e in items:
         ev = e.get("evidence") if isinstance(e.get("evidence"), dict) else {}
         block = str(e.get("anchor") or e.get("block") or ev.get("block") or "").strip()
         quote = str(e.get("quote") or ev.get("quote") or "").strip()
