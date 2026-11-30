@@ -441,8 +441,13 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     hardware = []
     seeds = []
     config_rows = _config_rows(doc)
-    anchor_block = (d.get("blocks") or [{}])[0]
-    add_evidence(evidence, ev(anchor_block, "methods source text"))
+    # A page header ("SYNTHETIC TEST DOCUMENT ...") is not methods evidence.
+    anchor_block = next((b for b in (d.get("blocks") or [])
+                         if b.get("type") != "heading"
+                         and "SYNTHETIC TEST" not in str(b.get("text") or "").upper()),
+                        (d.get("blocks") or [{}])[0])
+    if str(anchor_block.get("text") or "").strip():
+        add_evidence(evidence, ev(anchor_block, "methods source text"))
     setup_section = sec_of(anchor_block) or next(
         (str(s.get("title") or "") for s in (d.get("sections") or []) if s.get("title")), "Methods")
     for r in config_rows:
@@ -1026,25 +1031,75 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # the one blanket "methods source text" record.  A reviewer checks the
     # value, not the existence of a methods section.
     _fb = d["blocks"][0] if d.get("blocks") else {"id": "", "page": 0}
+    _seen_ev = {(str(e.get("block") or ""), str(e.get("quote") or "")[:60]) for e in evidence}
+
+    def _clause_at(text: str, needle: str) -> str:
+        """A verbatim clause around *needle*: cut at sentence separators."""
+        pos = text.find(needle) if needle else -1
+        if pos < 0:
+            return ""
+        start = pos
+        while start > 0 and text[start - 1] not in "。；;\n":
+            start -= 1
+            if pos - start > 60:
+                break
+        end = pos + len(needle)
+        while end < len(text) and end - pos < 120 and text[end] not in "。；;\n":
+            end += 1
+        return text[start:end].strip(" -\t")
+
     for _p in payload.get("parameters") or []:
+        _val = str(_p.get("value") or "").strip()
+        _name = str(_p.get("name") or "").strip()
         _ctx = str(_p.get("context") or _p.get("source_anchor") or "").strip()
-        _src = None
-        if _ctx:
-            _src = next((b for b in (d.get("blocks") or [])
-                         if _ctx[:80] in str(b.get("text") or "")), None)
-        if _src is None:
+        _hit = None
+        for b in (d.get("blocks") or []):
+            txt = str(b.get("text") or "")
+            if not txt or "SYNTHETIC TEST" in txt.upper():
+                continue
+            # Prefer the value, then the full context line; a bare name is the
+            # last resort and only matches when the sentence also carries a
+            # number, otherwise "temperature" would cite a heading.
+            for needle in (_val, _ctx[:60], _name):
+                if not needle:
+                    continue
+                if needle == _name and not re.search(r"\d", txt):
+                    continue
+                q = _clause_at(txt, needle)
+                if q:
+                    _hit = (b, q)
+                    break
+            if _hit:
+                break
+        if not _hit:
             continue
-        _src_txt = str(_src.get("text") or "")
-        _val = str(_p.get("value") or "")
-        _pos = _src_txt.find(_val) if _val else -1
-        _q = _src_txt[max(0, _pos - 80): max(0, _pos - 80) + 220] if _pos >= 0 \
-            else _src_txt[:220]
+        b, q = _hit
+        key = (str(b.get("id") or ""), q[:60])
+        if key in _seen_ev:
+            continue
+        _seen_ev.add(key)
         add_evidence(evidence, {
-            "block": _src.get("id") or _fb.get("id") or "",
-            "page": int(_src.get("page") or _p.get("page") or _fb.get("page") or 0),
-            "quote": cut(_q, 200),
-            "why": "parameter value"},
+            "block": b.get("id") or _fb.get("id") or "",
+            "page": int(b.get("page") or _p.get("page") or _fb.get("page") or 0),
+            "quote": cut(q, 200),
+            "why": f"parameter {_name}={_val}" if _val else f"parameter {_name}"},
                      cap=200)
+    # Datasets: one anchor each, so a reader can open the row that names it.
+    for _ds in payload.get("datasets") or []:
+        _needle = str(_ds.get("name") or "").strip()
+        if not _needle:
+            continue
+        for b in (d.get("blocks") or []):
+            q = _clause_at(str(b.get("text") or ""), _needle)
+            if not q:
+                continue
+            key = (str(b.get("id") or ""), q[:60])
+            if key in _seen_ev:
+                break
+            _seen_ev.add(key)
+            add_evidence(evidence, {"block": b.get("id") or "", "page": int(b.get("page") or 0),
+                                    "quote": cut(q, 200), "why": f"dataset {_needle}"}, cap=200)
+            break
     payload["draft"] = {
         "status": "drafted_from_source",
         "paragraphs": [

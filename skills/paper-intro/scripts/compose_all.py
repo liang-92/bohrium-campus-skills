@@ -479,8 +479,23 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         {"role": "contributions", "text": "", "must_use": "contributions", "citations": []},
         {"role": "scope", "text": "", "must_use": "outline", "citations": []},
     ]
+    def dedupe_seed(text: str) -> str:
+        """Drop a sentence already used by an earlier paragraph.
+
+        The brief's range sentence appears in both the contribution list and
+        the scope paragraph; repeating it verbatim reads as two different
+        claims when it is one.
+        """
+        kept = []
+        for s in sents(text):
+            key = re.sub(r"\s+", " ", s.lower())[:60]
+            if key and key in seen:
+                continue
+            kept.append(s)
+        return " ".join(kept).strip() or str(text or "").strip()[:0]
+
     for p in paras:
-        p["text"] = pad(p["role"], seeds[p["role"]], para_pool[p["role"]],
+        p["text"] = pad(p["role"], dedupe_seed(seeds[p["role"]]), para_pool[p["role"]],
                         with_refs=(p["role"] == "scope"))
 
     contribution_items = [{"text": c["text"], "block": "", "page": 0,

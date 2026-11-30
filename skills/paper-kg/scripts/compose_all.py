@@ -452,6 +452,19 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if len(key) > 80:
             return ""
         low = key.lower()
+        # The head noun decides the type.  A generic term slot used to keep
+        # "Coating System" and "Salt Spray Test" as untyped `term`, so the
+        # graph could not say what role they played.
+        if kind in {"term", "entity"}:
+            if re.search(r"\b(?:system|test|method|procedure|process|technique|"
+                         r"assay|protocol|analysis|treatment|spectroscopy|microscopy)\s*$",
+                         key, re.I):
+                kind = "method"
+            elif re.search(r"\b(?:steel|powder|filler|resin|pigment|panels?|substrate|"
+                           r"coating|film|binder|particles?|dust|primer)\s*$", key, re.I):
+                kind = "material"
+        if re.fullmatch(r"(?:ISO|GB|ASTM|EN|JIS|DIN)(?:/T)?", key, re.I):
+            return ""
         # "TpPa-NO27" is TpPa-NO2 plus a footnote marker; when the clean spelling
         # is already a node, the digit is type-setting, not part of the name.
         m_foot = re.match(r"^(.*[A-Za-z])(\d{1,2})$", key)

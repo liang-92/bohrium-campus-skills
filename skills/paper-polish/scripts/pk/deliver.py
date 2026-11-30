@@ -1184,6 +1184,10 @@ def _kg_bad_label(surface: str, kind: str = "") -> bool:
     if kind in ("Material", "Method") and re.match(
             r"^\d+(?:\.\d+)?\s*(?:micrometre|micrometer|µm|μm|mm|nm|%|wt%)\s+", s, re.I):
         return True
+    if re.fullmatch(r"(?:ISO|GB|ASTM|EN|JIS|DIN)(?:/T)?", s, re.I):
+        return True
+    if re.match(r"^(?:under|according to|per)\s", s, re.I):
+        return True
     low = s.lower()
     if re.match(r"^(?:from|to|after|before|as|and|but|which|that|this|these|those|"
                 r"the authors|the results|it|they|we|there|under|above|below|over)\b", low):
@@ -1241,6 +1245,15 @@ def _kg_entities(ctx: Ctx) -> List[Dict[str, str]]:
             return
         if len(s) < 2 or _kg_bad_label(s, kind):
             return
+        # A noun's head decides its type: "Coating System" is a method (a
+        # coating system is the scheme under test), while "zinc dust filler"
+        # is a material.  The regex that matched the modifier used to win.
+        if re.search(r"\b(?:system|test|method|procedure|process|technique|assay|"
+                     r"protocol|analysis|treatment)\s*$", s, re.I):
+            kind = "Method"
+        elif re.search(r"\b(?:steel|powder|filler|resin|pigment|panels?|substrate|"
+                       r"coating|film|binder|particles?|dust)\s*$", s, re.I):
+            kind = "Material"
         # Temperature/duration conditions are edge qualifiers, not entities.
         # Keeping them as nodes produces fragments such as "298 K" and "12 h"
         # that cannot participate in a meaningful relation.
@@ -1276,6 +1289,14 @@ def _kg_entities(ctx: Ctx) -> List[Dict[str, str]]:
             for m in re.finditer(r"\b(?:suggest|conclude|note)\w*\s+that\s+([^.;]+)",
                                  sent, re.I):
                 add("Claim", m.group(1), re.sub(r"\s+", " ", m.group(1)).lower(), b, sent)
+    # "filler" and "zinc dust filler" are one entity; keeping both leaves an
+    # isolated duplicate that no edge can reach.  Drop a generic one-word node
+    # only when a longer node in the same paper ends with it.
+    _norms = {e["normalized"] for e in ents}
+    ents = [e for e in ents
+            if not (len(e["normalized"].split()) == 1 and len(e["normalized"]) <= 8
+                    and any(o != e["normalized"] and o.endswith(" " + e["normalized"])
+                            for o in _norms))]
     return ents
 
 
@@ -3511,6 +3532,34 @@ def _cite_theme(sentence: str, refs: List[Dict[str, Any]]) -> List[int]:
     return out
 
 
+def _ref_record(r: Dict[str, Any]) -> str:
+    """A full reference record, not just authors + year.
+
+    The appended bibliography used to drop the venue, volume, issue and pages,
+    so the manuscript ended with entries a reader could not locate while
+    references_gbt.md carried them.  Use the parsed record when it is complete;
+    otherwise rebuild from the structured fields.
+    """
+    raw = str(r.get("raw") or "").strip()
+    if len(raw) >= 30 and re.search(r"\[[A-Z/]{1,4}\]|,\s*(?:19|20)\d{2}", raw):
+        return raw
+    kind = str(r.get("type") or "J")
+    authors = str(r.get("authors") or "").strip(" .,")
+    title = re.sub(r"\[[A-Za-z/]{1,4}\]\s*$", "", str(r.get("title") or "")).strip(" .,")
+    year = str(r.get("year") or "")
+    vol = str(r.get("volume") or "")
+    issue = str(r.get("issue") or "")
+    pages = str(r.get("pages") or "")
+    tail = ""
+    if vol:
+        tail = f", {vol}" + (f"({issue})" if issue else "")
+    if pages:
+        tail += f": {pages}"
+    if kind == "C":
+        return f"{authors}. {title}[C]//{r.get('venue') or ''}. {year}{tail}.".strip()
+    return f"{authors}. {title}[{kind}]. {r.get('venue') or ''}, {year}{tail}.".strip()
+
+
 def _manuscript_cited(ctx: Ctx) -> str:
     provided = (ctx.payload or {}).get("manuscript_cited")
     if isinstance(provided, str) and provided:
@@ -3639,11 +3688,7 @@ def _manuscript_cited(ctx: Ctx) -> str:
         ls = ["", "## References", ""]
         for i, old in enumerate(ordered_old, 1):
             r = refs_by_old.get(old, {})
-            label = str(r.get("text") or r.get("raw") or "").strip()
-            if not label:
-                label = " ".join(x for x in (r.get("authors") or "", r.get("year") or "",
-                                             r.get("title") or "") if x)
-            ls.append(f"[{i}] {label}".strip())
+            ls.append(f"[{i}] {_ref_record(r)}".strip())
         return "\n".join(lines + ls)
     author_year = bool(re.search(r"作者[—\-－]?年|author[—\-]?year|APA|(?:Author,\s*Year)", task, re.I))
     seq = bool(refs and re.search(r"顺序编码|首次出现顺序|按正文.*顺序", task, re.I))
@@ -3665,10 +3710,7 @@ def _manuscript_cited(ctx: Ctx) -> str:
     if refs and not has_refs_heading:
         out_lines += ["", "## References", ""]
         for i, r in enumerate(refs, 1):
-            label = " ".join(x for x in (r.get("authors") or "", r.get("year") or "",
-                                         r.get("title") or "") if x)
-            label = label or str(r.get("text") or r.get("raw") or "").strip()
-            out_lines.append(f"[{i}] {label}".strip())
+            out_lines.append(f"[{i}] {_ref_record(r)}".strip())
     if refs and re.search(r"顺序编码|首次出现顺序|按正文顺序", task, re.I):
         # Renumber by the first citation occurrence, not by the supplied list.
         body = "\n".join(out_lines).splitlines()
@@ -3700,10 +3742,7 @@ def _manuscript_cited(ctx: Ctx) -> str:
         ordered += [r for r in refs if int(r.get("n") or r.get("index") or 0) not in mapping]
         tail = ["", "## References", ""]
         for i, r in enumerate(ordered, 1):
-            label = " ".join(x for x in (r.get("authors") or "", r.get("year") or "",
-                                         r.get("title") or "") if x)
-            label = label or str(r.get("text") or r.get("raw") or "").strip()
-            tail.append(f"[{i}] {label}".strip())
+            tail.append(f"[{i}] {_ref_record(r)}".strip())
         out_lines = new_body + tail
     return "\n".join(out_lines)
 
@@ -5558,6 +5597,12 @@ def _materials_csv(ctx: Ctx) -> str:
                 else:
                     group = re.sub(r"[#\s]+", " ", txt).strip()
                     group = re.sub(r"[（(].*?[)）]", "", group).strip()
+                # `group` is a grouping key, not a caption slot.  A disclaimer
+                # heading ("本用例材料由评测方合成…") must not become a group.
+                if (len(group) > 16 or re.search(r"合成|评测|测试|不对应|声明|免责|synthetic|"
+                                                 r"evaluation|test case", group, re.I)
+                        or re.search(r"[，。；;,]", group)):
+                    group = ""
                 continue
             for name, qty, unit in _parse_quantities(txt):
                 # A condition or a verb is not a material: "热到 55 °C",

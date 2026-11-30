@@ -258,6 +258,12 @@ def _calibrate_claim(c: Dict[str, Any]) -> None:
         c["confidence"] = "medium"
 def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     d = doc["document"]
+    # Study design is a document-level fact; a causal sentence rarely repeats
+    # "cohort"/"odds ratio" inside itself.
+    _obs_doc = bool(re.search(r"observational|cohort|cross[- ]sectional|odds ratio|"
+                              r"\bOR\s*[=:]\s*\d|\bCI\b|队列|观察性|横断面",
+                              " ".join(str(b.get("text") or "") for b in (d.get("blocks") or [])),
+                              re.I))
     # PDF line wraps split a sentence across two body blocks ("… was 1.3 (95% CI"
     # + "1.05-1.62, p = 0.028).").  Treating each block as a sentence lost the
     # adjusted OR and its CI, which is exactly the evidence a cohort abstract
@@ -695,6 +701,9 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 conf = "low" if kind in {"limitation", "conclusion", "background"} or re.search(
                     r"\b(may|might|could|cannot|suggest\w*|appear\w*)\b", atom, re.I) else \
                     ("high" if kind in {"empirical", "comparative"} else "medium")
+                if kind == "causal" and _obs_doc and not re.search(
+                        r"randomi[sz]ed|controlled trial|mechanis|实验验证|干预", atom, re.I):
+                    kind = "association"
                 claims.append({
                     "id": f"a{n:03d}", "assertion": atom,
                     # "comparative" is our internal cue name; the contract's type
@@ -743,6 +752,15 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 continue
             # A method sentence with "all" is not an out-of-sample claim.
             _type = "causal" if _causal else ("association" if _assoc else "empirical")
+            # An observational design cannot support a causal claim, even when
+            # the sentence uses "lead to": report the association and flag the
+            # overreach instead of labelling the assertion causal.
+            if _causal and (_obs_doc or re.search(r"\bOR\s*[=:]?\s*\d|\bodds ratio\b|\bCI\b|"
+                                                   r"cohort|observational|cross[- ]sectional|"
+                                                   r"队列|观察性|横断面", s, re.I)) \
+                    and not re.search(r"randomi[sz]ed|controlled trial|mechanis|实验验证|干预",
+                                      s, re.I):
+                _type = "association"
             _flags = []
             _conf = "medium"
             if _universal and _overbroad_flag(s):

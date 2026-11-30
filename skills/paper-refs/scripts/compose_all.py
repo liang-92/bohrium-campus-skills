@@ -266,9 +266,24 @@ def _cite_placeholders(manuscript: str, entries: List[Dict[str, Any]]
     cited_head = "\n".join(out_lines).rstrip()
     ref_lines = []
     for e in unique:
-        tail = f", {e.get('year')}" if e.get("year") else ""
-        ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}. "
-                         f"{e.get('venue')}{tail}.")
+        # The tail of the manuscript is the reader's lookup key: keep the
+        # document type, volume, issue and pages, not just the year.
+        kind = str(e.get("type") or "J")
+        year = str(e.get("year") or "")
+        vol = str(e.get("volume") or "")
+        issue = str(e.get("issue") or "")
+        pages = str(e.get("pages") or "")
+        tail = ""
+        if vol:
+            tail = f", {vol}" + (f"({issue})" if issue else "")
+        if pages:
+            tail += f": {pages}"
+        if kind == "C":
+            ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}[C]//"
+                             f"{e.get('venue')}. {year}{tail}.")
+        else:
+            ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}[{kind}]. "
+                             f"{e.get('venue')}, {year}{tail}.")
     cited = cited_head + "\n\n## References\n\n" + "\n\n".join(ref_lines)
     return cited, rows
 def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
@@ -283,6 +298,7 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         # re-parsing its formatted text truncated seven authors to four and
         # turned @misc into [J].
         if r.get("authors"):
+            rec["_from_bib"] = True
             _bib_a = str(r["authors"]).replace(" and ", ", ").strip("{} ")[:200]
             _raw_a = str(rec.get("authors") or "")
             # BibTeX's "F. W. Lei Yang" is initials-before-family, while the
@@ -693,6 +709,15 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     missing_entries = sorted(set(cited) - entry_ns, key=lambda x: int(x))
     uncited = sorted(entry_ns - set(cited), key=lambda x: int(x))
 
+    # `raw` must be a record a reader can paste back, not the parser's
+    # intermediate string.  For BibTeX-sourced entries the intermediate kept
+    # the inverted "W. C. Hao Lin" form while the structured fields are
+    # family-first, so rebuild raw through the same renderer as the deliverable
+    # and keep the original string under raw_source for traceability.
+    for _e in entries:
+        if _e.get("_from_bib") and _e.get("title"):
+            _e["raw_source"] = str(_e.get("raw") or "")[:600]
+            _e["raw"] = gbt(_e)
     payload = {
         "entries": entries,
         "references": display_entries,

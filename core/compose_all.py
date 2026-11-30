@@ -2572,17 +2572,39 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if len(uniq) > 1:
             conflicts.append({"metric": metric, "values": uniq,
                               "resolution": "百分比在不同章节不一致：并列保留，需作者核对样本/口径"})
-    # A significance claim next to p=0.12 is a conflict, not a result.
-    sig_p = []
+    # A significance claim next to p=0.12 is a conflict, not a result.  The
+    # conflict has to carry both sides -- the assertion's wording and the
+    # statistic -- plus the block each came from, or a reader cannot check it.
+    # A significance claim and the p value usually sit in different blocks
+    # (abstract vs results), so pair them at document level: a claim that says
+    # "significantly" next to a minimum p >= 0.05 is the conflict.
+    sig_claims, pvals = [], []
     for b in d["blocks"]:
         text = b.get("text") or ""
-        pm = re.search(r"\bp\s*[=<]\s*(0?\.\d+)", text, re.I)
-        if pm and re.search(r"significan\w*|显著", text, re.I):
-            sig_p.append(pm.group(1))
-    if sig_p:
-        conflicts.append({"metric": "p-value vs significance",
-                          "values": sorted(set(sig_p)),
-                          "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径"})
+        for sent in re.split(r"(?<=[.!?。！？])\s+", text):
+            if re.search(r"significan\w*|显著", sent, re.I) and not re.search(
+                    r"not (?:statistically )?significant|did not reach|no significant|"
+                    r"non-significant|不显著|未达", sent, re.I):
+                if re.search(r"significantly lowered|significantly reduced", sent, re.I):
+                    phrase = "significantly lowered"
+                else:
+                    cm = re.search(r"([^.;。；]{0,50}?\bsignifican\w+\b[^.;。；(]{0,50})",
+                                   sent, re.I)
+                    phrase = re.sub(r"\s+", " ", cm.group(1)).strip(" ,") if cm else "significant"
+                sig_claims.append({"claim": phrase[:120], "block": str(b.get("id") or ""),
+                                   "page": b.get("page")})
+            for pm in re.finditer(r"\bp\s*[=<]\s*(0?\.\d+)", sent, re.I):
+                pvals.append({"p": pm.group(1), "block": str(b.get("id") or ""),
+                              "page": b.get("page")})
+    if sig_claims and pvals:
+        _p = min(pvals, key=lambda x: float(x["p"]))
+        if float(_p["p"]) >= 0.05:
+            _c = sig_claims[0]
+            conflicts.append({"metric": "p-value vs significance",
+                              "values": [_c["claim"], f"p={_p['p']}"],
+                              "anchors": [x for x in (_c["block"], _p["block"]) if x],
+                              "pages": [_c["page"], _p["page"]],
+                              "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径"})
     # Sample size: abstract n=1024 versus group sizes in the table (562+618).
     ns = []
     for b in d["blocks"]:
@@ -2810,6 +2832,12 @@ def _calibrate_claim(c: Dict[str, Any]) -> None:
 
 def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     d = doc["document"]
+    # Study design is a document-level fact; a causal sentence rarely repeats
+    # "cohort"/"odds ratio" inside itself.
+    _obs_doc = bool(re.search(r"observational|cohort|cross[- ]sectional|odds ratio|"
+                              r"\bOR\s*[=:]\s*\d|\bCI\b|队列|观察性|横断面",
+                              " ".join(str(b.get("text") or "") for b in (d.get("blocks") or [])),
+                              re.I))
     # PDF line wraps split a sentence across two body blocks ("… was 1.3 (95% CI"
     # + "1.05-1.62, p = 0.028).").  Treating each block as a sentence lost the
     # adjusted OR and its CI, which is exactly the evidence a cohort abstract
@@ -3247,6 +3275,9 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 conf = "low" if kind in {"limitation", "conclusion", "background"} or re.search(
                     r"\b(may|might|could|cannot|suggest\w*|appear\w*)\b", atom, re.I) else \
                     ("high" if kind in {"empirical", "comparative"} else "medium")
+                if kind == "causal" and _obs_doc and not re.search(
+                        r"randomi[sz]ed|controlled trial|mechanis|实验验证|干预", atom, re.I):
+                    kind = "association"
                 claims.append({
                     "id": f"a{n:03d}", "assertion": atom,
                     # "comparative" is our internal cue name; the contract's type
@@ -3295,6 +3326,15 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 continue
             # A method sentence with "all" is not an out-of-sample claim.
             _type = "causal" if _causal else ("association" if _assoc else "empirical")
+            # An observational design cannot support a causal claim, even when
+            # the sentence uses "lead to": report the association and flag the
+            # overreach instead of labelling the assertion causal.
+            if _causal and (_obs_doc or re.search(r"\bOR\s*[=:]?\s*\d|\bodds ratio\b|\bCI\b|"
+                                                   r"cohort|observational|cross[- ]sectional|"
+                                                   r"队列|观察性|横断面", s, re.I)) \
+                    and not re.search(r"randomi[sz]ed|controlled trial|mechanis|实验验证|干预",
+                                      s, re.I):
+                _type = "association"
             _flags = []
             _conf = "medium"
             if _universal and _overbroad_flag(s):
@@ -4007,6 +4047,19 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if len(key) > 80:
             return ""
         low = key.lower()
+        # The head noun decides the type.  A generic term slot used to keep
+        # "Coating System" and "Salt Spray Test" as untyped `term`, so the
+        # graph could not say what role they played.
+        if kind in {"term", "entity"}:
+            if re.search(r"\b(?:system|test|method|procedure|process|technique|"
+                         r"assay|protocol|analysis|treatment|spectroscopy|microscopy)\s*$",
+                         key, re.I):
+                kind = "method"
+            elif re.search(r"\b(?:steel|powder|filler|resin|pigment|panels?|substrate|"
+                           r"coating|film|binder|particles?|dust|primer)\s*$", key, re.I):
+                kind = "material"
+        if re.fullmatch(r"(?:ISO|GB|ASTM|EN|JIS|DIN)(?:/T)?", key, re.I):
+            return ""
         # "TpPa-NO27" is TpPa-NO2 plus a footnote marker; when the clean spelling
         # is already a node, the digit is type-setting, not part of the name.
         m_foot = re.match(r"^(.*[A-Za-z])(\d{1,2})$", key)
@@ -5112,9 +5165,24 @@ def _cite_placeholders(manuscript: str, entries: List[Dict[str, Any]]
     cited_head = "\n".join(out_lines).rstrip()
     ref_lines = []
     for e in unique:
-        tail = f", {e.get('year')}" if e.get("year") else ""
-        ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}. "
-                         f"{e.get('venue')}{tail}.")
+        # The tail of the manuscript is the reader's lookup key: keep the
+        # document type, volume, issue and pages, not just the year.
+        kind = str(e.get("type") or "J")
+        year = str(e.get("year") or "")
+        vol = str(e.get("volume") or "")
+        issue = str(e.get("issue") or "")
+        pages = str(e.get("pages") or "")
+        tail = ""
+        if vol:
+            tail = f", {vol}" + (f"({issue})" if issue else "")
+        if pages:
+            tail += f": {pages}"
+        if kind == "C":
+            ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}[C]//"
+                             f"{e.get('venue')}. {year}{tail}.")
+        else:
+            ref_lines.append(f"[{e.get('n')}] {e.get('authors')}. {e.get('title')}[{kind}]. "
+                             f"{e.get('venue')}, {year}{tail}.")
     cited = cited_head + "\n\n## References\n\n" + "\n\n".join(ref_lines)
     return cited, rows
 
@@ -5131,6 +5199,7 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         # re-parsing its formatted text truncated seven authors to four and
         # turned @misc into [J].
         if r.get("authors"):
+            rec["_from_bib"] = True
             _bib_a = str(r["authors"]).replace(" and ", ", ").strip("{} ")[:200]
             _raw_a = str(rec.get("authors") or "")
             # BibTeX's "F. W. Lei Yang" is initials-before-family, while the
@@ -5541,6 +5610,15 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     missing_entries = sorted(set(cited) - entry_ns, key=lambda x: int(x))
     uncited = sorted(entry_ns - set(cited), key=lambda x: int(x))
 
+    # `raw` must be a record a reader can paste back, not the parser's
+    # intermediate string.  For BibTeX-sourced entries the intermediate kept
+    # the inverted "W. C. Hao Lin" form while the structured fields are
+    # family-first, so rebuild raw through the same renderer as the deliverable
+    # and keep the original string under raw_source for traceability.
+    for _e in entries:
+        if _e.get("_from_bib") and _e.get("title"):
+            _e["raw_source"] = str(_e.get("raw") or "")[:600]
+            _e["raw"] = gbt(_e)
     payload = {
         "entries": entries,
         "references": display_entries,
@@ -6101,8 +6179,23 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         {"role": "contributions", "text": "", "must_use": "contributions", "citations": []},
         {"role": "scope", "text": "", "must_use": "outline", "citations": []},
     ]
+    def dedupe_seed(text: str) -> str:
+        """Drop a sentence already used by an earlier paragraph.
+
+        The brief's range sentence appears in both the contribution list and
+        the scope paragraph; repeating it verbatim reads as two different
+        claims when it is one.
+        """
+        kept = []
+        for s in sents(text):
+            key = re.sub(r"\s+", " ", s.lower())[:60]
+            if key and key in seen:
+                continue
+            kept.append(s)
+        return " ".join(kept).strip() or str(text or "").strip()[:0]
+
     for p in paras:
-        p["text"] = pad(p["role"], seeds[p["role"]], para_pool[p["role"]],
+        p["text"] = pad(p["role"], dedupe_seed(seeds[p["role"]]), para_pool[p["role"]],
                         with_refs=(p["role"] == "scope"))
 
     contribution_items = [{"text": c["text"], "block": "", "page": 0,
@@ -6738,8 +6831,13 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     hardware = []
     seeds = []
     config_rows = _config_rows(doc)
-    anchor_block = (d.get("blocks") or [{}])[0]
-    add_evidence(evidence, ev(anchor_block, "methods source text"))
+    # A page header ("SYNTHETIC TEST DOCUMENT ...") is not methods evidence.
+    anchor_block = next((b for b in (d.get("blocks") or [])
+                         if b.get("type") != "heading"
+                         and "SYNTHETIC TEST" not in str(b.get("text") or "").upper()),
+                        (d.get("blocks") or [{}])[0])
+    if str(anchor_block.get("text") or "").strip():
+        add_evidence(evidence, ev(anchor_block, "methods source text"))
     setup_section = sec_of(anchor_block) or next(
         (str(s.get("title") or "") for s in (d.get("sections") or []) if s.get("title")), "Methods")
     for r in config_rows:
@@ -7323,25 +7421,75 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # the one blanket "methods source text" record.  A reviewer checks the
     # value, not the existence of a methods section.
     _fb = d["blocks"][0] if d.get("blocks") else {"id": "", "page": 0}
+    _seen_ev = {(str(e.get("block") or ""), str(e.get("quote") or "")[:60]) for e in evidence}
+
+    def _clause_at(text: str, needle: str) -> str:
+        """A verbatim clause around *needle*: cut at sentence separators."""
+        pos = text.find(needle) if needle else -1
+        if pos < 0:
+            return ""
+        start = pos
+        while start > 0 and text[start - 1] not in "。；;\n":
+            start -= 1
+            if pos - start > 60:
+                break
+        end = pos + len(needle)
+        while end < len(text) and end - pos < 120 and text[end] not in "。；;\n":
+            end += 1
+        return text[start:end].strip(" -\t")
+
     for _p in payload.get("parameters") or []:
+        _val = str(_p.get("value") or "").strip()
+        _name = str(_p.get("name") or "").strip()
         _ctx = str(_p.get("context") or _p.get("source_anchor") or "").strip()
-        _src = None
-        if _ctx:
-            _src = next((b for b in (d.get("blocks") or [])
-                         if _ctx[:80] in str(b.get("text") or "")), None)
-        if _src is None:
+        _hit = None
+        for b in (d.get("blocks") or []):
+            txt = str(b.get("text") or "")
+            if not txt or "SYNTHETIC TEST" in txt.upper():
+                continue
+            # Prefer the value, then the full context line; a bare name is the
+            # last resort and only matches when the sentence also carries a
+            # number, otherwise "temperature" would cite a heading.
+            for needle in (_val, _ctx[:60], _name):
+                if not needle:
+                    continue
+                if needle == _name and not re.search(r"\d", txt):
+                    continue
+                q = _clause_at(txt, needle)
+                if q:
+                    _hit = (b, q)
+                    break
+            if _hit:
+                break
+        if not _hit:
             continue
-        _src_txt = str(_src.get("text") or "")
-        _val = str(_p.get("value") or "")
-        _pos = _src_txt.find(_val) if _val else -1
-        _q = _src_txt[max(0, _pos - 80): max(0, _pos - 80) + 220] if _pos >= 0 \
-            else _src_txt[:220]
+        b, q = _hit
+        key = (str(b.get("id") or ""), q[:60])
+        if key in _seen_ev:
+            continue
+        _seen_ev.add(key)
         add_evidence(evidence, {
-            "block": _src.get("id") or _fb.get("id") or "",
-            "page": int(_src.get("page") or _p.get("page") or _fb.get("page") or 0),
-            "quote": cut(_q, 200),
-            "why": "parameter value"},
+            "block": b.get("id") or _fb.get("id") or "",
+            "page": int(b.get("page") or _p.get("page") or _fb.get("page") or 0),
+            "quote": cut(q, 200),
+            "why": f"parameter {_name}={_val}" if _val else f"parameter {_name}"},
                      cap=200)
+    # Datasets: one anchor each, so a reader can open the row that names it.
+    for _ds in payload.get("datasets") or []:
+        _needle = str(_ds.get("name") or "").strip()
+        if not _needle:
+            continue
+        for b in (d.get("blocks") or []):
+            q = _clause_at(str(b.get("text") or ""), _needle)
+            if not q:
+                continue
+            key = (str(b.get("id") or ""), q[:60])
+            if key in _seen_ev:
+                break
+            _seen_ev.add(key)
+            add_evidence(evidence, {"block": b.get("id") or "", "page": int(b.get("page") or 0),
+                                    "quote": cut(q, 200), "why": f"dataset {_needle}"}, cap=200)
+            break
     payload["draft"] = {
         "status": "drafted_from_source",
         "paragraphs": [

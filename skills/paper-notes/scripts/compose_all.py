@@ -1118,17 +1118,39 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if len(uniq) > 1:
             conflicts.append({"metric": metric, "values": uniq,
                               "resolution": "百分比在不同章节不一致：并列保留，需作者核对样本/口径"})
-    # A significance claim next to p=0.12 is a conflict, not a result.
-    sig_p = []
+    # A significance claim next to p=0.12 is a conflict, not a result.  The
+    # conflict has to carry both sides -- the assertion's wording and the
+    # statistic -- plus the block each came from, or a reader cannot check it.
+    # A significance claim and the p value usually sit in different blocks
+    # (abstract vs results), so pair them at document level: a claim that says
+    # "significantly" next to a minimum p >= 0.05 is the conflict.
+    sig_claims, pvals = [], []
     for b in d["blocks"]:
         text = b.get("text") or ""
-        pm = re.search(r"\bp\s*[=<]\s*(0?\.\d+)", text, re.I)
-        if pm and re.search(r"significan\w*|显著", text, re.I):
-            sig_p.append(pm.group(1))
-    if sig_p:
-        conflicts.append({"metric": "p-value vs significance",
-                          "values": sorted(set(sig_p)),
-                          "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径"})
+        for sent in re.split(r"(?<=[.!?。！？])\s+", text):
+            if re.search(r"significan\w*|显著", sent, re.I) and not re.search(
+                    r"not (?:statistically )?significant|did not reach|no significant|"
+                    r"non-significant|不显著|未达", sent, re.I):
+                if re.search(r"significantly lowered|significantly reduced", sent, re.I):
+                    phrase = "significantly lowered"
+                else:
+                    cm = re.search(r"([^.;。；]{0,50}?\bsignifican\w+\b[^.;。；(]{0,50})",
+                                   sent, re.I)
+                    phrase = re.sub(r"\s+", " ", cm.group(1)).strip(" ,") if cm else "significant"
+                sig_claims.append({"claim": phrase[:120], "block": str(b.get("id") or ""),
+                                   "page": b.get("page")})
+            for pm in re.finditer(r"\bp\s*[=<]\s*(0?\.\d+)", sent, re.I):
+                pvals.append({"p": pm.group(1), "block": str(b.get("id") or ""),
+                              "page": b.get("page")})
+    if sig_claims and pvals:
+        _p = min(pvals, key=lambda x: float(x["p"]))
+        if float(_p["p"]) >= 0.05:
+            _c = sig_claims[0]
+            conflicts.append({"metric": "p-value vs significance",
+                              "values": [_c["claim"], f"p={_p['p']}"],
+                              "anchors": [x for x in (_c["block"], _p["block"]) if x],
+                              "pages": [_c["page"], _p["page"]],
+                              "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径"})
     # Sample size: abstract n=1024 versus group sizes in the table (562+618).
     ns = []
     for b in d["blocks"]:
