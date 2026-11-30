@@ -4051,13 +4051,18 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         # "Coating System" and "Salt Spray Test" as untyped `term`, so the
         # graph could not say what role they played.
         if kind in {"term", "entity"}:
-            if re.search(r"\b(?:system|test|method|procedure|process|technique|"
-                         r"assay|protocol|analysis|treatment|spectroscopy|microscopy)\s*$",
-                         key, re.I):
-                kind = "method"
+            if re.fullmatch(r"(?:EIS|XRD|SEM|TEM|NMR|XPS|FTIR|Raman|DFT|MD)", key):
+                kind = "Method"
+            elif re.search(r"\b(?:system|test|method|procedure|process|technique|"
+                           r"assay|protocol|analysis|treatment|spectroscopy|microscopy)\s*$",
+                           key, re.I):
+                kind = "Method"
             elif re.search(r"\b(?:steel|powder|filler|resin|pigment|panels?|substrate|"
                            r"coating|film|binder|particles?|dust|primer)\s*$", key, re.I):
-                kind = "material"
+                kind = "Material"
+            elif re.search(r"\b(?:resistance|impedance|efficiency|thickness|rate|"
+                           r"capacity|current|potential|uptake|grade)\s*$", key, re.I):
+                kind = "Metric"
         if re.fullmatch(r"(?:ISO|GB|ASTM|EN|JIS|DIN)(?:/T)?", key, re.I):
             return ""
         # "TpPa-NO27" is TpPa-NO2 plus a footnote marker; when the clean spelling
