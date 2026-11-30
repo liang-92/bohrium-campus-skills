@@ -1321,11 +1321,17 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
     def add(sub: str, pred: str, obj: str, cond: str, b: Dict[str, Any], quote: str) -> None:
         sub = re.sub(r"^(?:a|an|the)\s+", "", str(sub).strip(), flags=re.I)
         obj = re.sub(r"^(?:a|an|the)\s+", "", str(obj).strip(), flags=re.I)
-        key = (sub.lower(), pred, obj.lower())
-        if key in seen or _kg_bad_label(sub) or _kg_bad_label(obj):
+        if _kg_bad_label(sub) or _kg_bad_label(obj):
             return
         st = type_by.get(sub.lower(), "")
         tt = type_by.get(obj.lower(), "")
+        # "EIS uses barrier resistance" and "EIS measures barrier resistance"
+        # are one relation: a method does not use a metric, it measures it.
+        if pred == "uses" and tt == "Metric":
+            pred = "measures"
+        key = (sub.lower(), pred, obj.lower())
+        if key in seen:
+            return
         # A numeric thickness is a value, not something Q235B "uses"; a standard
         # does not "define" its substrate.  Those were the two false edges the
         # v3R report caught.

@@ -7358,6 +7358,19 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     p["value"], p["unit"] = rm.group(1), "Hz"
                 elif p.get("name") == "frequency_high":
                     p["value"], p["unit"] = rm.group(2), "MHz"
+    # An ingredient with a mass ("E-51 epoxy resin 60 g") is a material row,
+    # not a process parameter; it already appears in materials_equipment.csv.
+    # Chinese ingredient names stay because a Chinese protocol may legitimately
+    # list 淀粉 120 g as a charged quantity and the case expects it in params.
+    _REAGENT = re.compile(r"\b(?:resin|curing agent|hardener|dust|xylene|toluene|"
+                          r"acetone|ethanol|methanol|water|nacl|salt|solvent|pigment|"
+                          r"filler)\b", re.I)
+    _MASS_UNIT = {"g", "mg", "kg", "ml", "l", "µl", "μl"}
+    _dropped_materials = [p for p in params
+                          if _REAGENT.search(str(p.get("name") or ""))
+                          and str(p.get("unit") or "").lower() in _MASS_UNIT
+                          and not re.search(r"含量|比例|厚度|浓度", str(p.get("name") or ""))]
+    params = [p for p in params if p not in _dropped_materials]
     payload = {
         "parameters": params[:60],
         "setup_items": setup_items,
@@ -7479,6 +7492,23 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             "quote": cut(q, 200),
             "why": f"parameter {_name}={_val}" if _val else f"parameter {_name}"},
                      cap=200)
+    # A reagent removed from parameters still needs its source line, now as a
+    # material quantity: the value is checkable even though it is not a knob.
+    for _p in _dropped_materials:
+        _val = str(_p.get("value") or "").strip()
+        _name = str(_p.get("name") or "").strip()
+        for b in (d.get("blocks") or []):
+            q = _clause_at(str(b.get("text") or ""), _val) if _val else ""
+            if not q or _name.split()[0].lower() not in q.lower():
+                continue
+            key = (str(b.get("id") or ""), q[:60])
+            if key in _seen_ev:
+                break
+            _seen_ev.add(key)
+            add_evidence(evidence, {"block": b.get("id") or "", "page": int(b.get("page") or 0),
+                                    "quote": cut(q, 200),
+                                    "why": f"material quantity {_name}={_val}"}, cap=200)
+            break
     # Datasets: one anchor each, so a reader can open the row that names it.
     for _ds in payload.get("datasets") or []:
         _needle = str(_ds.get("name") or "").strip()
