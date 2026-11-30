@@ -825,10 +825,11 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 # `origin: table` so the completeness gate can leave cells out
                 # of the density count -- a table alone should not make a paper
                 # with three real relations look dense.
+                # Table cells stay in `table_facts`: a cell is a measurement,
+                # not a typed relation.  Emitting "has value" per cell buried
+                # the three real relations under twenty number edges.
                 if len(table_facts) <= 30:
-                    vid = node(f"{hdr} = {val}", "value", host)
-                    if vid and vid not in (sid, mid):
-                        add_edge(sid, vid, "has value", quote, host, origin="table")
+                    node(f"{hdr} = {val}", "value", host)
         # The prose anchor for a table edge is the caption block: its text is
         # what a reader can open and check, while `anchor: t01` is the structural
         # anchor.  A table-only evidence item has no block and the validator
@@ -930,10 +931,9 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 pid = node(prop, "property", b)
                 if pid:
-                    add_edge(pid, vid, "has_value", sent, b)
-                    owner = nearest_entity(sent, m.start())
-                    if owner and owner != pid:
-                        add_edge(owner, pid, "has_property", sent, b)
+                    # Keep the relation inside the vocabulary the graph is
+                    # scored on; "has_value"/"has_property" are not predicates.
+                    add_edge(pid, vid, "shows", sent, b)
 
     buckets: Dict[str, List[str]] = {}
     for label, n in nodes.items():

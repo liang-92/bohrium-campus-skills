@@ -173,6 +173,10 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             continue
         # Sentence granularity: a block can hold five sentences with one issue,
         # and a block-level rewrite record hides the other four from a reviewer.
+        # The edited sentences are re-joined into the block's paragraph; the
+        # earlier code appended each sentence as its own paragraph and broke
+        # the manuscript's layout.
+        _para: List[str] = []
         for s in sentences(bt):
             if re.search(r"^(?:strong|moderate|weak|negated)\s*[：:]", s, re.I):
                 continue
@@ -180,7 +184,7 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                 else _polish_apply(s)) if _polish_apply else (s, []))
             # Every sentence survives: an unchanged sentence carries numbers and
             # citations that a "changed sentences only" draft would silently drop.
-            revised_lines.append(revised)
+            _para.append(revised.strip())
             if not changes:
                 continue
             n_changes += len(changes)
@@ -199,6 +203,8 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "reason": c.get("reason", ""),
                     "kept": protected_tokens(s),
                 })
+        if _para:
+            revised_lines.append(" ".join(x for x in _para if x))
     payload["revised_text"] = "\n\n".join(revised_lines)
     payload["change_count"] = n_changes
     status = "complete" if n_changes >= 1 else "partial"

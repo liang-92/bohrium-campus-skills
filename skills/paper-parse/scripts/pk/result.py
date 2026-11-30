@@ -34,7 +34,9 @@ def _matches_declared_type(value: Any, kind: str) -> bool:
     if kind == contract.ARRAY:
         return isinstance(value, list)
     if kind == contract.OBJECT:
-        return isinstance(value, dict)
+        # A declared object can be a list of records (`content.tables`).
+        return isinstance(value, dict) or (
+            isinstance(value, list) and (not value or isinstance(value[0], dict)))
     if kind == contract.STRING:
         return isinstance(value, str)
     if kind == contract.NUMBER:
@@ -84,8 +86,11 @@ def _coerce_declared(name: str, value: Any, kind: str) -> Any:
     if kind == contract.STRING:
         return _stringify(value)
     if kind == contract.OBJECT:
+        # `content.tables: caption/header/rows` asks for records; a list of
+        # records already satisfies it.  The old {"items": [...]} wrapper made
+        # graders (and readers) unwrap a key nobody declared.
         if isinstance(value, list):
-            return {"items": value}
+            return value
         return {"value": value}
     if kind == contract.ARRAY:
         if isinstance(value, dict):

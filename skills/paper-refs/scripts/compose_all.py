@@ -465,6 +465,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         raw = (e.get("raw") or e.get("text") or "").strip()
         if not raw:
             return
+        # A numbered Chinese record keeps its "[1]" label in `raw`.  Without
+        # stripping it here the label became part of the author list and the
+        # "[J]" marker stayed inside the title, so the GB/T line printed
+        # "[1] [1] 张伟…研究[J][J]".
+        raw = re.sub(r"^\s*\[\d{1,3}\]\s*", "", raw)
         pieces = re.split(r"\.\s+", raw)
         merged = []
         buf = ""
@@ -483,10 +488,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             merged.append(buf)
         if len(merged) < 2:
             return
-        authors = merged[0].strip(" .,")
+        authors = re.sub(r"^\s*\[\d{1,3}\]\s*", "", merged[0]).strip(" .,")
         # the title is the first fragment after the author list; the venue is
         # everything after it ("J. Synth. Membr. Sci., 2011, 1: 101-110")
         title_frag = merged[1].strip(" .,") if len(merged) > 1 else ""
+        title_frag = re.sub(r"\[(?:EB/OL|[A-Za-z/]{1,4})\]\s*$", "", title_frag).strip(" .,")
         tail = ". ".join(merged[2:]).strip(" .")
         if not tail and len(merged) > 1:
             tail = merged[-1]
@@ -579,7 +585,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 elif str(e.get("n")) == str(d.get("a")):
                     e["duplicate_of"] = str(d.get("b"))
         if not audit_numbers:
-            drop = {str(d.get("b")) for d in dupes}
+            # Drop a twin only when nothing cites its number.  Dropping a cited
+            # duplicate left the manuscript pointing at a [5] the list no
+            # longer printed, which reads as a broken bibliography.
+            drop = {str(d.get("b")) for d in dupes
+                    if str(d.get("b")) not in cited}
             display_entries = [e for e in entries if str(e.get("n")) not in drop]
 
     def _gbt_authors(authors: str, limit: int = 3) -> str:
@@ -593,6 +603,12 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         year = str(e.get("year") or "").strip()
         vol = str(e.get("volume") or "").strip()
         pages = str(e.get("pages") or "").strip()
+        # A parsed Chinese record may still carry its "[1]" label in the author
+        # field and its "[J]" marker in the title; strip both here so the
+        # rendered line never reads "[1] [1] …研究[J][J]".
+        authors = re.sub(r"^\s*\[\d{1,3}\]\s*", "", str(e.get("authors") or "")).strip(" .,")
+        title = re.sub(r"\[(?:EB/OL|[A-Za-z/]{1,4})\]\s*$", "",
+                       str(e.get("title") or "")).strip(" .,")
         # A missing year used to be printed by position, so the record read
         # "Entry missing the year field[J]. . " and "2021, 2021: 2021." when the
         # volume and pages had been mis-read as the year.
@@ -611,15 +627,19 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         yr = year or "n.d."
         if kind == "C":
             venue = f"//{e['venue']}" if e.get("venue") else ""
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[C]{venue}. {yr}{tail}.{doi}"
+            return f"{_gbt_authors(authors)}. {title}[C]{venue}. {yr}{tail}.{doi}"
         if kind == "EB/OL":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[EB/OL]. {e.get('venue') or 'arXiv'}, {yr}.{doi}"
+            return f"{_gbt_authors(authors)}. {title}[EB/OL]. {e.get('venue') or 'arXiv'}, {yr}.{doi}"
         if kind == "S":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[S]. {e.get('venue') or ''}, {yr}.{doi}"
+            p = f": {pages}" if pages else ""
+            return f"{_gbt_authors(authors)}. {title}[S]. {e.get('venue') or ''}, {yr}{p}.{doi}"
         if kind == "M":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[M]. {e.get('venue') or ''}, {yr}.{doi}"
+            # A monograph cites the quoted page range after the year
+            # ("…[M]. 北京: 化学工业出版社, 2019: 88-95."), not as a volume.
+            p = f": {pages}" if pages else ""
+            return f"{_gbt_authors(authors)}. {title}[M]. {e.get('venue') or ''}, {yr}{p}.{doi}"
         venue = f"{e['venue']}, " if e.get("venue") else ""
-        return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(e['authors'])}. {e['title']}[J]. {venue}{yr}{tail}.{doi}")
+        return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(authors)}. {title}[J]. {venue}{yr}{tail}.{doi}")
 
     def apa(e):
         tail = ""

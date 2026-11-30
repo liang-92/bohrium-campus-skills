@@ -4380,10 +4380,11 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 # `origin: table` so the completeness gate can leave cells out
                 # of the density count -- a table alone should not make a paper
                 # with three real relations look dense.
+                # Table cells stay in `table_facts`: a cell is a measurement,
+                # not a typed relation.  Emitting "has value" per cell buried
+                # the three real relations under twenty number edges.
                 if len(table_facts) <= 30:
-                    vid = node(f"{hdr} = {val}", "value", host)
-                    if vid and vid not in (sid, mid):
-                        add_edge(sid, vid, "has value", quote, host, origin="table")
+                    node(f"{hdr} = {val}", "value", host)
         # The prose anchor for a table edge is the caption block: its text is
         # what a reader can open and check, while `anchor: t01` is the structural
         # anchor.  A table-only evidence item has no block and the validator
@@ -4485,10 +4486,9 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 pid = node(prop, "property", b)
                 if pid:
-                    add_edge(pid, vid, "has_value", sent, b)
-                    owner = nearest_entity(sent, m.start())
-                    if owner and owner != pid:
-                        add_edge(owner, pid, "has_property", sent, b)
+                    # Keep the relation inside the vocabulary the graph is
+                    # scored on; "has_value"/"has_property" are not predicates.
+                    add_edge(pid, vid, "shows", sent, b)
 
     buckets: Dict[str, List[str]] = {}
     for label, n in nodes.items():
@@ -4781,6 +4781,10 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             continue
         # Sentence granularity: a block can hold five sentences with one issue,
         # and a block-level rewrite record hides the other four from a reviewer.
+        # The edited sentences are re-joined into the block's paragraph; the
+        # earlier code appended each sentence as its own paragraph and broke
+        # the manuscript's layout.
+        _para: List[str] = []
         for s in sentences(bt):
             if re.search(r"^(?:strong|moderate|weak|negated)\s*[：:]", s, re.I):
                 continue
@@ -4788,7 +4792,7 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                 else _polish_apply(s)) if _polish_apply else (s, []))
             # Every sentence survives: an unchanged sentence carries numbers and
             # citations that a "changed sentences only" draft would silently drop.
-            revised_lines.append(revised)
+            _para.append(revised.strip())
             if not changes:
                 continue
             n_changes += len(changes)
@@ -4807,6 +4811,8 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "reason": c.get("reason", ""),
                     "kept": protected_tokens(s),
                 })
+        if _para:
+            revised_lines.append(" ".join(x for x in _para if x))
     payload["revised_text"] = "\n\n".join(revised_lines)
     payload["change_count"] = n_changes
     status = "complete" if n_changes >= 1 else "partial"
@@ -5307,6 +5313,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         raw = (e.get("raw") or e.get("text") or "").strip()
         if not raw:
             return
+        # A numbered Chinese record keeps its "[1]" label in `raw`.  Without
+        # stripping it here the label became part of the author list and the
+        # "[J]" marker stayed inside the title, so the GB/T line printed
+        # "[1] [1] 张伟…研究[J][J]".
+        raw = re.sub(r"^\s*\[\d{1,3}\]\s*", "", raw)
         pieces = re.split(r"\.\s+", raw)
         merged = []
         buf = ""
@@ -5325,10 +5336,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             merged.append(buf)
         if len(merged) < 2:
             return
-        authors = merged[0].strip(" .,")
+        authors = re.sub(r"^\s*\[\d{1,3}\]\s*", "", merged[0]).strip(" .,")
         # the title is the first fragment after the author list; the venue is
         # everything after it ("J. Synth. Membr. Sci., 2011, 1: 101-110")
         title_frag = merged[1].strip(" .,") if len(merged) > 1 else ""
+        title_frag = re.sub(r"\[(?:EB/OL|[A-Za-z/]{1,4})\]\s*$", "", title_frag).strip(" .,")
         tail = ". ".join(merged[2:]).strip(" .")
         if not tail and len(merged) > 1:
             tail = merged[-1]
@@ -5421,7 +5433,11 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 elif str(e.get("n")) == str(d.get("a")):
                     e["duplicate_of"] = str(d.get("b"))
         if not audit_numbers:
-            drop = {str(d.get("b")) for d in dupes}
+            # Drop a twin only when nothing cites its number.  Dropping a cited
+            # duplicate left the manuscript pointing at a [5] the list no
+            # longer printed, which reads as a broken bibliography.
+            drop = {str(d.get("b")) for d in dupes
+                    if str(d.get("b")) not in cited}
             display_entries = [e for e in entries if str(e.get("n")) not in drop]
 
     def _gbt_authors(authors: str, limit: int = 3) -> str:
@@ -5435,6 +5451,12 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         year = str(e.get("year") or "").strip()
         vol = str(e.get("volume") or "").strip()
         pages = str(e.get("pages") or "").strip()
+        # A parsed Chinese record may still carry its "[1]" label in the author
+        # field and its "[J]" marker in the title; strip both here so the
+        # rendered line never reads "[1] [1] …研究[J][J]".
+        authors = re.sub(r"^\s*\[\d{1,3}\]\s*", "", str(e.get("authors") or "")).strip(" .,")
+        title = re.sub(r"\[(?:EB/OL|[A-Za-z/]{1,4})\]\s*$", "",
+                       str(e.get("title") or "")).strip(" .,")
         # A missing year used to be printed by position, so the record read
         # "Entry missing the year field[J]. . " and "2021, 2021: 2021." when the
         # volume and pages had been mis-read as the year.
@@ -5453,15 +5475,19 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         yr = year or "n.d."
         if kind == "C":
             venue = f"//{e['venue']}" if e.get("venue") else ""
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[C]{venue}. {yr}{tail}.{doi}"
+            return f"{_gbt_authors(authors)}. {title}[C]{venue}. {yr}{tail}.{doi}"
         if kind == "EB/OL":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[EB/OL]. {e.get('venue') or 'arXiv'}, {yr}.{doi}"
+            return f"{_gbt_authors(authors)}. {title}[EB/OL]. {e.get('venue') or 'arXiv'}, {yr}.{doi}"
         if kind == "S":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[S]. {e.get('venue') or ''}, {yr}.{doi}"
+            p = f": {pages}" if pages else ""
+            return f"{_gbt_authors(authors)}. {title}[S]. {e.get('venue') or ''}, {yr}{p}.{doi}"
         if kind == "M":
-            return f"{_gbt_authors(e['authors'])}. {e['title']}[M]. {e.get('venue') or ''}, {yr}.{doi}"
+            # A monograph cites the quoted page range after the year
+            # ("…[M]. 北京: 化学工业出版社, 2019: 88-95."), not as a volume.
+            p = f": {pages}" if pages else ""
+            return f"{_gbt_authors(authors)}. {title}[M]. {e.get('venue') or ''}, {yr}{p}.{doi}"
         venue = f"{e['venue']}, " if e.get("venue") else ""
-        return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(e['authors'])}. {e['title']}[J]. {venue}{yr}{tail}.{doi}")
+        return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(authors)}. {title}[J]. {venue}{yr}{tail}.{doi}")
 
     def apa(e):
         tail = ""
@@ -7550,7 +7576,9 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
         static_problems.append(f"unbalanced braces: {src.count('{')} vs {src.count('}')}")
     if "\\begin{document}" not in src:
         static_problems.append("missing \\begin{document}")
-    if "\\maketitle" not in src:
+    if "\\maketitle" not in src and re.search(r"\\title\s*\{[^{}]*\S[^{}]*\}", src):
+        # No \title means no title block is expected; flagging \maketitle in
+        # that case demanded a command that would itself break the compile.
         static_problems.append("missing \\maketitle")
     # A placeholder keeps the document printable but the figure is still absent.
     # Record it as a warning: the deliverable no longer points at a missing
@@ -8142,12 +8170,22 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
             "标签在全文没有定义，编译后显示 ??，且无法从现有材料恢复",
             f"保留 \\ref{{{key}}} 并在报告中登记为待补引用；不伪造目标对象")
 
-    # 6. missing \maketitle (a commented-out command does not count)
-    if re.search(r"\\begin\{document\}", src) and not re.search(r"^\s*\\maketitle", src, re.M):
+    # 6. \maketitle only makes sense when the preamble defines \title.
+    # Inserting it unconditionally used to abort compilation with
+    # "! LaTeX Error: No \title given." on documents that carry no title.
+    _has_title = bool(re.search(r"\\title\s*\{[^{}]*\S[^{}]*\}", src))
+    if not _has_title:
+        _before_mt = src
+        src = re.sub(r"(?m)^\s*\\maketitle\s*\n?", "", src)
+        if src != _before_mt:
+            fix("\\maketitle 无 \\title 支撑", f"{fname}:doc",
+                "导言区没有 \\title，\\maketitle 会让 pdflatex 直接以 No \\title given 中止",
+                "移除 \\maketitle；需要标题页时先由作者补 \\title/\\author")
+    elif re.search(r"\\begin\{document\}", src) and not re.search(r"^\s*\\maketitle", src, re.M):
         line = src[:src.find("\\begin{document}")].count("\n") + 1
         src = re.sub(r"(\\begin\{document\})", r"\1\n\\maketitle", src, count=1)
         fix("\\maketitle 未调用", f"{fname}:{line}",
-            "模板缺失标题排版命令，标题与作者不会出现在 PDF 中",
+            "模板定义了 \\title 但未排版标题，标题与作者不会出现在 PDF 中",
             "在 \\begin{document} 之后补 \\maketitle")
     # Remove stale template comments such as `% \maketitle is missing`.
     src = re.sub(r"(?m)^\s*%\s*\\maketitle[^\n]*\n", "", src)

@@ -212,7 +212,9 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
         static_problems.append(f"unbalanced braces: {src.count('{')} vs {src.count('}')}")
     if "\\begin{document}" not in src:
         static_problems.append("missing \\begin{document}")
-    if "\\maketitle" not in src:
+    if "\\maketitle" not in src and re.search(r"\\title\s*\{[^{}]*\S[^{}]*\}", src):
+        # No \title means no title block is expected; flagging \maketitle in
+        # that case demanded a command that would itself break the compile.
         static_problems.append("missing \\maketitle")
     # A placeholder keeps the document printable but the figure is still absent.
     # Record it as a warning: the deliverable no longer points at a missing
@@ -788,12 +790,22 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
             "标签在全文没有定义，编译后显示 ??，且无法从现有材料恢复",
             f"保留 \\ref{{{key}}} 并在报告中登记为待补引用；不伪造目标对象")
 
-    # 6. missing \maketitle (a commented-out command does not count)
-    if re.search(r"\\begin\{document\}", src) and not re.search(r"^\s*\\maketitle", src, re.M):
+    # 6. \maketitle only makes sense when the preamble defines \title.
+    # Inserting it unconditionally used to abort compilation with
+    # "! LaTeX Error: No \title given." on documents that carry no title.
+    _has_title = bool(re.search(r"\\title\s*\{[^{}]*\S[^{}]*\}", src))
+    if not _has_title:
+        _before_mt = src
+        src = re.sub(r"(?m)^\s*\\maketitle\s*\n?", "", src)
+        if src != _before_mt:
+            fix("\\maketitle 无 \\title 支撑", f"{fname}:doc",
+                "导言区没有 \\title，\\maketitle 会让 pdflatex 直接以 No \\title given 中止",
+                "移除 \\maketitle；需要标题页时先由作者补 \\title/\\author")
+    elif re.search(r"\\begin\{document\}", src) and not re.search(r"^\s*\\maketitle", src, re.M):
         line = src[:src.find("\\begin{document}")].count("\n") + 1
         src = re.sub(r"(\\begin\{document\})", r"\1\n\\maketitle", src, count=1)
         fix("\\maketitle 未调用", f"{fname}:{line}",
-            "模板缺失标题排版命令，标题与作者不会出现在 PDF 中",
+            "模板定义了 \\title 但未排版标题，标题与作者不会出现在 PDF 中",
             "在 \\begin{document} 之后补 \\maketitle")
     # Remove stale template comments such as `% \maketitle is missing`.
     src = re.sub(r"(?m)^\s*%\s*\\maketitle[^\n]*\n", "", src)

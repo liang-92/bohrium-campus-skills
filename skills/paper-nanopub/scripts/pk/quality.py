@@ -58,10 +58,21 @@ def issues(profile: str, doc: Dict[str, Any], payload: Dict[str, Any],
 
     # A file that was copied from the input (or created empty just to satisfy a
     # manifest) is not a deliverable.  `write_required` records both flags.
+    _comp = (p.get("compile") or {})
+    _issues = p.get("issues") or {}
+    _clean_refs = not any(bool(v) for v in _issues.values())
     for f in files or []:
+        base = os.path.basename(str(f.get("path") or "")).lower()
         if f.get("empty") or f.get("bytes") == 0:
             out.append(f"{f.get('path')}: empty file")
         elif f.get("copy_of_input"):
+            # A source that already compiles, or a manuscript whose citations
+            # are already complete, is the correct deliverable.  Flagging the
+            # copy made those cases look like an unfinished run.
+            if profile == "latex" and base == "main.tex" and _comp.get("ok"):
+                continue
+            if profile == "refs" and base == "manuscript_cited.md" and _clean_refs:
+                continue
             out.append(f"{f.get('path')}: byte-for-byte copy of input")
 
     critical_csv = {

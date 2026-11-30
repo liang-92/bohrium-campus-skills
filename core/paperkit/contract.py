@@ -365,6 +365,21 @@ def _tables(ts: Any) -> List[Dict[str, Any]]:
         head = t.get("header_rows") or ([t["header"]] if t.get("header") else [])
         head = [h for h in head if isinstance(h, (list, tuple))]
         item = dict(t)
+        # A merged first column ("Model" spanning two display columns) arrives
+        # as a duplicated header cell plus a value split in two ("Dense" /
+        # "baseline").  Re-join it, or the table reads as seven columns when the
+        # page shows six and the row label is cut in half.
+        _head0 = item.get("header") or (item.get("header_rows") or [[]])[0]
+        if isinstance(_head0, (list, tuple)) and len(_head0) >= 2 and \
+                str(_head0[0]).strip().lower() == str(_head0[1]).strip().lower() and \
+                rows and all(isinstance(r, (list, tuple)) and len(r) >= 2 and
+                             str(r[1])[:1].islower() for r in rows):
+            rows = [[f"{r[0]} {r[1]}".strip()] + list(r[2:]) for r in rows]
+            item["rows"] = rows
+            item["header"] = [str(_head0[0])] + [str(x) for x in _head0[2:]]
+            item["header_rows"] = [item["header"]]
+            item["n_cols"] = len(item["header"])
+            item.pop("spans", None)
         # `n_rows == len(rows)` on a table that also has a header is the
         # data-only count the composer writes; promote it to the visual count
         # rather than reporting a five-line table as four.
@@ -455,8 +470,12 @@ def _coerce(value: Any, kind: str) -> Tuple[Any, bool]:
     if kind == OBJECT:
         if isinstance(value, dict):
             return value, True
-        if isinstance(value, list) and value and isinstance(value[0], dict):
-            return {"items": value, "count": len(value)}, True
+        # A list of records already is the object the field asks for
+        # (`content.tables: caption/header/rows`).  Wrapping it in
+        # {"items": [...], "count": n} forced every grader to unwrap a shape
+        # nobody declared, and the wrapper was then serialised as one string.
+        if isinstance(value, list):
+            return value, True
         return value, False
     if kind == STRING:
         if isinstance(value, str):

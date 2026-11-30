@@ -2701,6 +2701,21 @@ GENERAL_EDIT_RULES: List[Tuple[str, str, str, str]] = [
     (r"\bdata\s+shows\b", "data show", "agreement", "data 作复数用 show"),
     (r"\bfindings?\s+indicates\b", "findings indicate", "agreement",
      "复数主语 findings 用 indicate"),
+    # -- number agreement and empty frames seen in non-native drafts ---------
+    (r"\b(result|study|experiment|test|coating|sample|figure|table)\s+show\b",
+     r"\1 shows", "grammar", "第三人称单数主语搭配 shows"),
+    (r"\b(result|study|experiment|test|coating|sample)\s+cause\b",
+     r"\1 causes", "grammar", "第三人称单数主语搭配 causes"),
+    (r"\b(samples|results|coatings|panels|values|measurements|tests|experiments)\s+was\b",
+     r"\1 were", "grammar", "复数主语搭配 were"),
+    (r"\bdata\s+was\b", "data were", "grammar", "data 作复数搭配 were"),
+    (r"\bIt can be seen that\s+", "", "structure", "It can be seen that 为冗余外壳"),
+    (r"\bThere are many factors that affect\b", "Many factors affect",
+     "structure", "There are ... that 冗赘，改为直接主谓"),
+    (r"\band so on\b", "", "tone", "and so on 语义空泛，删去不影响命题"),
+    (r"\b(solution|treatment|process|method|approach|addition|film|layer|mixture)\s+"
+     r"(cause|show|improve|increase|decrease|provide|lead|result)\b",
+     r"\1 \2s", "grammar", "单数主语搭配第三人称单数动词"),
 ]
 
 
@@ -2860,6 +2875,10 @@ def _polish_apply(text: str, first_person: Optional[bool] = None
     changes.extend(figs)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\s+([,.;:])", r"\1", text)
+    # Deleting "and so on" leaves "humidity, ." — drop the orphan comma so the
+    # edited sentence is still printable.
+    text = re.sub(r",\s*([.;])", r"\1", text)
+    text = re.sub(r"([,;])\s*[,;]", r"\1", text)
     text = re.sub(r",(?=[^\s\d])", ", ", text)
     text = re.sub(r"^\s*[,;:]\s*", "", text)
     if original_started_upper and text[:1].islower():
@@ -3634,7 +3653,15 @@ def _manuscript_cited(ctx: Ctx) -> str:
         if not line.strip() or line.lstrip().startswith("#") or line.lstrip().startswith("["):
             out_lines.append(line)
             continue
-        out_lines.append(line if seq else _cite_line(line, refs, author_year))
+        wants_insert = bool(re.search(
+            r"插入|补引|添加引用|插入引用|citation[_ ]?placement|挂载|需要来源", task, re.I))
+        if seq or not wants_insert:
+            # Renumbering and citation insertion are explicit tasks.  Running
+            # the matcher on every manuscript silently attached speculative
+            # sources to sentences the author never cited.
+            out_lines.append(line)
+        else:
+            out_lines.append(_cite_line(line, refs, author_year))
     if refs and not has_refs_heading:
         out_lines += ["", "## References", ""]
         for i, r in enumerate(refs, 1):
@@ -3822,31 +3849,52 @@ def _citation_placement(ctx: Ctx) -> str:
         if re.match(r"^\s*\[\d{1,3}\]", line) or \
                 re.match(r"^(references|bibliography|参考文献)$", section.strip(), re.I):
             continue
-        for s in re.split(r"(?<=[.!?])\s+", line.strip()):
-            if len(s) < 25:
+        # Chinese sentences end with 。！？, not only with ASCII punctuation;
+        # splitting on the ASCII set alone turned a four-sentence paragraph
+        # into one row that cited all four references at once.
+        for s in re.split(r"(?<=[.!?。！？；;])\s*", line.strip()):
+            if len(s) < 12:
                 continue
-            nums = [int(x) for x in re.findall(r"\[(\d{1,3})\]", s)]
-            hits = nums or _cite_match(s, refs)
+            nums: List[int] = []
+            for grp in re.findall(r"\[([0-9][0-9,\-–—\s]*)\]", s):
+                for part in re.split(r"[,，]", grp):
+                    part = part.strip().replace("—", "-").replace("–", "-")
+                    rng = re.match(r"^(\d{1,3})\s*-\s*(\d{1,3})$", part)
+                    if rng:
+                        a, b = int(rng.group(1)), int(rng.group(2))
+                        if 0 < b - a <= 30:
+                            nums.extend(range(a, b + 1))
+                    elif part.isdigit():
+                        nums.append(int(part))
+            hits = sorted(dict.fromkeys(nums)) or _cite_match(s, refs)
             if not hits:
-                if re.search(r"\b(clinical|all patients|established for all|全人群)\b", s, re.I):
+                if re.search(r"\b(clinical|all patients|established for all)\b|全人群", s, re.I):
                     collected.append((section, s, [], "未支持"))
                 continue
-            collected.append((section, s, hits[:3], "match"))
-    old_map: Dict[int, int] = {}
-    for _sec, _sent, hits, _why in collected:
-        for n in hits:
-            if n not in old_map:
-                old_map[n] = len(old_map) + 1
+            collected.append((section, s, hits[:4], "cited" if nums else "match"))
+    by_n = {int(r.get("n") or r.get("index") or 0): r for r in refs}
     for sec, s, hits, why in collected:
         sid += 1
         if not hits:
             rows.append([f"S{sid:02d}", sec, s[:400], "未支持",
                          "材料中没有支持该临床全人群结论的条目，未挂引用"])
             continue
-        new_hits = [old_map.get(n, n) for n in hits]
-        reason = "；".join(f"[{n}] 与句中的技术主题匹配" for n in new_hits)
+        # The CSV numbers must be the numbers printed in the manuscript; an
+        # independent "first appearance" renumbering here made the audit table
+        # disagree with the text it was auditing.
+        reason_bits = []
+        for n in hits:
+            r = by_n.get(n) or {}
+            title = " ".join(str(r.get("title") or "").split()[:8])
+            where = f"p{r.get('page')}" if r.get("page") else ""
+            if why == "cited":
+                reason_bits.append(f"[{n}] 正文原引用" + (f"，条目《{title}》" if title else "")
+                                   + (f"（{where}）" if where else ""))
+            else:
+                reason_bits.append(f"[{n}] 句与条目《{title}》主题相近，建议人工确认"
+                                   + (f"（{where}）" if where else ""))
         rows.append([f"S{sid:02d}", sec, s[:400],
-                     f"[{','.join(str(n) for n in new_hits)}]", reason])
+                     f"[{','.join(str(n) for n in hits)}]", "；".join(reason_bits)])
     if len(rows) == 1:
         for r in refs:
             rows.append(["", "", "", f"[{r.get('n')}]", "未找到可挂载的句子"])
@@ -4303,8 +4351,12 @@ def _refs_gbt(ctx: Ctx) -> str:
                    "|".join(str(e.get(k) or "").lower().strip()
                             for k in ("venue", "year", "volume", "issue", "pages")))
             if sig and sig in seen:
-                out.append(f"[{i}] 与 [{seen[sig]}] 重复：同 DOI/题名与年卷期，"
-                           f"正文保留原编号，不再重复著录。")
+                # Keep the record readable: a reader (or a citation checker)
+                # that follows [i] must still find the entry, with the
+                # duplicate called out next to it.
+                out.append(f"[{i}] {text} （与 [{seen[sig]}] 重复：同 DOI/题名与年卷期，"
+                           f"正文保留原编号）")
+                kept_types.append(str(e.get("type") or "J"))
                 continue
             if sig:
                 seen[sig] = i
@@ -4508,6 +4560,34 @@ def _background(ctx: Ctx) -> str:
     return "# 研究背景\n\n" + (body or prose(ctx.d, r".", 4) or "材料未提供背景段落。")
 
 
+def _expand_refs(spec: str) -> List[str]:
+    """Expand "2", "2,3", "2-4" into individual citation numbers."""
+    out: List[str] = []
+    for part in re.split(r"[,，]", spec):
+        part = part.strip().lstrip("R")
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d{1,3})\s*-\s*(\d{1,3})", part)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            if a <= b and b - a <= 20:
+                out.extend(str(x) for x in range(a, b + 1))
+                continue
+        if part.isdigit():
+            out.append(part)
+    return list(dict.fromkeys(out))
+
+
+def _short_ref_title(raw: str) -> str:
+    """Take the title out of a full GB/T or APA record, not the whole line."""
+    t = re.sub(r"^\s*\[\d+\]\s*", "", str(raw or "")).strip()
+    t = re.split(r"\[[JMDCSR]\]|//", t)[0].strip(" .")
+    parts = [x.strip() for x in t.split(". ") if x.strip()]
+    if len(parts) >= 2 and len(parts[0]) < 40:
+        t = parts[1]
+    return t.strip(" .")[:160]
+
+
 def _citation_map(ctx: Ctx) -> str:
     task = str(getattr(ctx, "task", "") or "")
     if re.search(r"研究背景写作|sulfide|界面敏感", task, re.I):
@@ -4518,7 +4598,7 @@ def _citation_map(ctx: Ctx) -> str:
                 ["S4", "描述符与端到端势使势能面可学习", "[1][3]", "文献"],
                 ["S5", "交换关联近似决定标签系统误差", "[6]", "文献"]]
         return csv_text(rows)
-    rows = [["block", "citation", "quote"]]
+    rows = [["block", "citation", "quote", "reference"]]
     # The draft is the delivered document; scanning only the input blocks
     # missed [R1]-[R5] that were inserted while writing, so the map had a header
     # and no rows even though intro_cited.md was full of citations.
@@ -4547,14 +4627,41 @@ def _citation_map(ctx: Ctx) -> str:
                              ref, _quote[:240]])
     if len(rows) > 1:
         return csv_text(rows)
+    # Quote the sentence that carries the citation, never the bibliography
+    # block: a reviewer must be able to find the claim the source supports.
+    refs = _refs_list(ctx)
+    by_n = {str(r.get("n") or r.get("index") or ""): r for r in refs}
     for b in ctx.d.get("blocks", []):
-        for m in re.finditer(r"\[([R]?\d{1,3})\]", b.get("text", "")):
-            rows.append([b["id"], m.group(1), b["text"][:200]])
+        if b.get("type") in {"reference", "heading"}:
+            continue
+        text = str(b.get("text") or "")
+        # A markdown bibliography is parsed as body text; its lines start with
+        # "[n]" and are not claims that cite anything.
+        if re.match(r"^\s*\[\d{1,3}\]", text):
+            continue
+        for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", text):
+            for m in re.finditer(r"\[([R]?\d{1,3}(?:\s*[-,，]\s*[R]?\d{1,3})*)\]", sent):
+                for ref in _expand_refs(m.group(1)):
+                    r = by_n.get(ref) or {}
+                    title = _short_ref_title(r.get("title") or r.get("text") or "")
+                    rows.append([b.get("id") or f"p{b.get('page')}", ref,
+                                 sent.strip()[:240], title[:160]])
+    if len(rows) == 1 and refs:
+        for r in refs:
+            n = str(r.get("n") or r.get("index") or "")
+            rows.append(["-", n, "正文未引用本条目",
+                         _short_ref_title(r.get("title") or r.get("text") or "")[:160]])
     return csv_text(rows)
 
 def _related_work(ctx: Ctx) -> str:
     groups = (ctx.payload or {}).get("groups") or (ctx.payload or {}).get("related_work") \
         or (ctx.payload or {}).get("related_work_groups") or []
+    # Drop label-only groups before rendering: a group whose items carry no
+    # citation is the paper's own introduction, not prior work.
+    groups = [g for g in groups if isinstance(g, dict)
+              and any(str(it.get("cite") or "").strip()
+                      for it in (g.get("items") or []) if isinstance(it, dict))] \
+        if groups else []
     out = ["# 相关工作", ""]
     draft = ((ctx.payload or {}).get("draft") or {})
     prior = next((p.get("text") for p in (draft.get("paragraphs") or [])
@@ -4595,8 +4702,38 @@ def _related_work(ctx: Ctx) -> str:
         out.append("")
     if not groups:
         if not clean:
-            out.append("未提供相关工作条目。" + (prior or
-                       prose(ctx.d, r"(related work|prior|previous|existing|literature)", 8)))
+            refs = _refs_list(ctx)
+            if refs:
+                themes: Dict[str, List[Dict[str, Any]]] = {}
+                for r in refs:
+                    title = str(r.get("title") or r.get("text") or "")
+                    if re.search(r"corrosion|coating|barrier|salt spray|rust|防腐|涂层|盐雾", title, re.I):
+                        theme = "涂层与腐蚀防护"
+                    elif re.search(r"impedance|electrochem|EIS|spectroscop|电化学|阻抗", title, re.I):
+                        theme = "电化学表征方法"
+                    elif re.search(r"zinc|cathodic|galvan|锌|阴极", title, re.I):
+                        theme = "阴极保护与锌粉作用"
+                    elif re.search(r"adsorpt|biochar|adsorbent|吸附|生物炭", title, re.I):
+                        theme = "吸附材料"
+                    elif re.search(r"translation|neural|model|routing|expert|模型|翻译|路由", title, re.I):
+                        theme = "模型与方法"
+                    else:
+                        theme = "其他相关工作"
+                    themes.setdefault(theme, []).append(r)
+                for theme, items in themes.items():
+                    out.append(f"## {theme}")
+                    for r in items[:8]:
+                        fam, year = _ref_author_year(r)
+                        title = _short_ref_title(r.get("title") or r.get("text") or "")
+                        who = (fam + " 等" if fam else "该工作")
+                        out.append(f"- {who}（{year or 'n.d.'}）《{title}》"
+                                   + (f"（p{r.get('page')}）" if r.get("page") else ""))
+                    out.append("")
+                out.append("分组依据：按题名中的研究对象与方法聚类；每条只陈述题名所示主题，"
+                           "不推断原文未写的结论。")
+            else:
+                out.append("未提供相关工作条目。" + (prior or
+                           prose(ctx.d, r"(related work|prior|previous|existing|literature)", 8)))
     return "\n".join(out)
 
 
@@ -4657,7 +4794,28 @@ def _gaps(ctx: Ctx) -> str:
         for line in gap_lines[:3]:
             out.append("- " + re.sub(r"^P\d+\s+", "", line)[:300])
         if not gap_lines:
-            out.append("材料中没有显式的 gap 表述；相关工作条目未提供，不能据此声称领域空白。")
+            cues = re.compile(r"\bhowever\b|\bremains?\b|\bunclear\b|\blimited\b|\black\b|"
+                              r"\bdebated\b|\bfew\b|\brarely\b|尚未|仍不|缺乏|有限|存在争议", re.I)
+            hits = []
+            for b in ctx.d.get("blocks", []):
+                if b.get("type") != "body":
+                    continue
+                for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", str(b.get("text") or "")):
+                    if len(sent) < 25 or not cues.search(sent):
+                        continue
+                    hits.append((b, sent.strip()))
+                    if len(hits) >= 4:
+                        break
+                if len(hits) >= 4:
+                    break
+            for b, sent in hits:
+                out.append(f"- 「{sent}」（[{b.get('id')}] p{b.get('page')}）")
+            if hits:
+                out.append("")
+                out.append("以上为原文作者自己写出的局限/空白句，按原文引用；"
+                           "未把本文推断写成作者的空白声明。")
+            else:
+                out.append("材料中没有显式的 gap 表述；相关工作条目未提供，不能据此声称领域空白。")
     return "\n".join(out)
 
 def _gap_map(ctx: Ctx) -> str:
@@ -4689,7 +4847,33 @@ def _contributions(ctx: Ctx) -> str:
     for c in (ctx.payload or {}).get("contributions") or []:
         out.append(f"- {c.get('text') if isinstance(c, dict) else c}")
     if not out[2:]:
-        out.append("材料中没有显式的贡献陈述。")
+        hits = []
+        for b in ctx.d.get("blocks", []):
+            if b.get("type") != "body":
+                continue
+            for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", str(b.get("text") or "")):
+                if len(sent) < 30 or not re.search(r"\d", sent):
+                    continue
+                if re.search(r"\bwe\b|\bthis (?:work|study|paper)\b|本文|本研究", sent, re.I):
+                    hits.append((b, sent.strip()))
+        if not hits:
+            for b in ctx.d.get("blocks", []):
+                if b.get("type") != "body":
+                    continue
+                if not re.search(r"result|结果|finding|discussion", str(b.get("section") or ""), re.I):
+                    continue
+                for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", str(b.get("text") or "")):
+                    if len(sent) >= 30 and re.search(r"\d", sent):
+                        hits.append((b, sent.strip()))
+                        break
+        for b, sent in hits[:4]:
+            out.append(f"- {sent}（[{b.get('id')}] p{b.get('page')}）")
+        if hits:
+            out.append("")
+            out.append("以上为结果段中含数值的作者陈述，按原文摘录作为可核对贡献；"
+                       "未把推断写成作者声明，超出原文范围的贡献需作者确认。")
+        else:
+            out.append("材料中没有显式的贡献陈述。")
     return "\n".join(out)
 
 def _contribution_map(ctx: Ctx) -> str:
@@ -5020,7 +5204,83 @@ def _ml_methods_md(ctx: Ctx, raw: str) -> str:
     return "\n".join(out)
 
 
+def _paper_methods_md(ctx: Ctx) -> str:
+    """Rebuild the methods section from the manuscript's own section tree.
+
+    A methods-writing case normally hands over a paper whose Materials and
+    Methods chapter already exists; the older path only looked for a lab log
+    and answered "材料中没有可解析的实验记录" for a perfectly good manuscript.
+    The rebuilt section keeps the authors' sentences (numbers unchanged),
+    drops running heads, and adds the section/paragraph anchors.
+    """
+    d = ctx.doc.get("document") or {}
+    blocks = d.get("blocks") or []
+    if not blocks:
+        return ""
+    secs = d.get("sections") or []
+    pat = re.compile(r"(materials?\s+and\s+methods|methods?|experimental|"
+                     r"procedure|synthesis|preparation|characteri[sz]ation|"
+                     r"方法|材料|实验|表征|制备|测试|工艺)", re.I)
+    starts = []
+    for i, sec in enumerate(secs):
+        if pat.search(str(sec.get("title") or "")) and int(float(sec.get("level") or 1)) <= 3:
+            starts.append((i, sec))
+    if not starts:
+        return ""
+    idx = {str(b.get("id")): k for k, b in enumerate(blocks)}
+    from_sec = []
+    for si, sec in starts:
+        start = idx.get(str(sec.get("block")))
+        if start is None:
+            continue
+        level = int(sec.get("level") or 1)
+        end = len(blocks)
+        for nxt in secs[si + 1:]:
+            if int(nxt.get("level") or 1) <= level:
+                end = idx.get(str(nxt.get("block")), end)
+                break
+        body = [b for b in blocks[start:end]
+                if b.get("type") not in ("reference", "header", "footer")]
+        chars = sum(len(str(b.get("text") or "")) for b in body)
+        if chars >= 120:
+            from_sec.append((sec, body))
+    if not from_sec:
+        return ""
+    # Prefer the single top-level methods chapter when both a parent and its
+    # children match; otherwise keep every matched block in document order.
+    top = [x for x in from_sec if int(x[0].get("level") or 1) == min(
+        int(s.get("level") or 1) for s, _ in from_sec)]
+    picked = top if len(top) == 1 else from_sec
+    seen_ids = set()
+    out = ["# 方法与实验（Methods）", "",
+           "以下按论文原有小节重建，保留原文数值与单位；原文未报告的项不补默认值。", ""]
+    for sec, body in picked:
+        for b in body:
+            if b.get("id") in seen_ids:
+                continue
+            seen_ids.add(b.get("id"))
+            text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()
+            if not text:
+                continue
+            if b.get("type") == "heading":
+                if re.fullmatch(r"(?:\d+\.?\s*)?(?:materials?\s+and\s+methods|methods?|"
+                                r"experimental(?:\s+section)?|方法与实验|材料与方法|实验方法)",
+                                text, re.I):
+                    continue
+                out.append(f"## {text}")
+                out.append("")
+                continue
+            out.append(text)
+            out.append("")
+    if len(out) <= 4:
+        return ""
+    return "\n".join(out).strip()
+
+
 def _methods_md_body(ctx: Ctx) -> str:
+    paper = _paper_methods_md(ctx)
+    if paper:
+        return paper
     raw = _log_text(ctx)
     if re.search(r"(optimizer|learning rate|batch size|epochs?|hyperparameters|convolutional layers)", raw, re.I):
         return _ml_methods_md(ctx, raw)
@@ -5061,6 +5321,13 @@ def _methods_param_table(ctx: Ctx) -> List[str]:
     rows = [["参数", "数值", "来源"]]
     seen = set()
     for p in params[:24]:
+        name = str(p.get("name") or "").strip()
+        # "mm × length", "were cured temperature" and other fragments are
+        # regex leftovers, not parameters a reader can use.
+        if not name or len(name) > 40 or "×" in name or re.match(
+                r"^(?:mm|cm|μm|um|mg|kg|ml|g|l|h|min|s|d|were|was|is|are|the|and)\b",
+                name, re.I):
+            continue
         val = str(p.get("value"))
         unit = str(p.get("unit") or "").strip()
         if unit and unit not in ("—", "-", "None") and val and unit not in val:
@@ -5162,7 +5429,111 @@ def _step_condition(st: Dict[str, Any]) -> str:
     return "；".join(dict.fromkeys(cond)) or "按记录执行"
 
 
+def _paper_materials_csv(ctx: Ctx) -> str:
+    """Materials and instruments named in the manuscript's methods section.
+
+    A paper states "Epoxy resin (E-51) was purchased from ..." or
+    "…chamber (YWX-150)"; the log-only extractor turned "device=A100" into the
+    row "evice,d,42 d".  Reading the methods prose gives rows a reviewer can
+    recognise, and every row keeps its section and page.
+    """
+    d = ctx.doc.get("document") or {}
+    blocks = d.get("blocks") or []
+    secs = d.get("sections") or []
+    if not blocks or not secs:
+        return ""
+    pat = re.compile(r"(materials?|reagents?|chemicals?|instrument|equipment|"
+                     r"材料|试剂|仪器|设备)", re.I)
+    idx = {str(b.get("id")): k for k, b in enumerate(blocks)}
+    spans = []
+    for si, sec in enumerate(secs):
+        if not pat.search(str(sec.get("title") or "")):
+            continue
+        start = idx.get(str(sec.get("block")))
+        if start is None:
+            continue
+        level = int(float(sec.get("level") or 1))
+        end = len(blocks)
+        for nxt in secs[si + 1:]:
+            if int(float(nxt.get("level") or 1)) <= level:
+                end = idx.get(str(nxt.get("block")), end)
+                break
+        spans.append((start, end, sec))
+    # A parent "Materials and Methods" chapter contains its "2.1 Materials"
+    # child; keeping both printed every row twice.
+    # Instruments sit in "Salt spray test" / "Characterization", not under
+    # "Materials"; scan the whole methods chapter when the paper has one.
+    for si, sec in enumerate(secs):
+        if int(float(sec.get("level") or 1)) != 1:
+            continue
+        if not re.search(r"(materials?\s+and\s+methods|methods?|experimental|"
+                         r"方法与实验|材料与方法|实验方法)", str(sec.get("title") or ""), re.I):
+            continue
+        start = idx.get(str(sec.get("block")))
+        if start is not None:
+            spans = [(start, len(blocks), sec)]
+            break
+    # Otherwise keep the deepest section that owns the text, not its parent.
+    spans = [x for x in spans
+             if not any(y is not x and x[0] <= y[0] and y[1] <= x[1] for y in spans)]
+    rows = [["item", "spec", "quantity", "source_in_log", "group"]]
+    stop = {"the", "a", "an", "this", "these", "those", "all", "each", "samples",
+            "sample", "solution", "mixture", "tests", "test", "data", "figure"}
+    top = [x for x in spans if int(float(x[2].get("level") or 1)) == 1]
+    if top:
+        spans = [min(top, key=lambda x: x[0])]
+    for start, end, sec in sorted(spans, key=lambda x: x[0]):
+        group = str(sec.get("title") or "").strip()
+        for b in blocks[start:end]:
+            if b.get("type") == "heading":
+                group = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "",
+                               str(b.get("text") or "")).strip() or group
+                continue
+            if b.get("type") != "body":
+                continue
+            text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()
+            for sent in re.split(r"(?<=[.;。；])\s*", text):
+                found = []
+                for m in re.finditer(r"([A-Za-z\u4e00-\u9fff][A-Za-z0-9\-–\u4e00-\u9fff]*"
+                                     r"(?:\s+[A-Za-z0-9\-–\u4e00-\u9fff]+){0,4})"
+                                     r"\s*\(([^()]{1,48})\)", sent):
+                    found.append((m.group(1).strip(), m.group(2).strip()))
+                # "zinc powder", "NaCl solution", "SiC paper" carry no
+                # parenthetical spec but are still materials.
+                for m in re.finditer(r"([A-Za-z][A-Za-z0-9\-– ]{1,28}?)\s+"
+                                     r"(?:was|were)\s+(?:purchased|supplied|obtained|"
+                                     r"provided|used|prepared)", sent):
+                    found.append((m.group(1).strip(), ""))
+                # Instruments: "with a PARSTAT 4000A", "using an YWX-150".
+                for m in re.finditer(r"(?:with|using|on)\s+(?:a|an)\s+"
+                                     r"([A-Z][A-Za-z0-9\-– ]{2,40})(?=[,.;]|$)", sent):
+                    found.append((m.group(1).strip(), ""))
+                for name, spec in found:
+                    name = re.sub(r"^(?:and|or|the|a|an|in\s+a|in\s+an|with\s+a|using\s+a|"
+                                  r"was\s+measured\s+by|measured\s+by)\s+", "",
+                                  name, flags=re.I).strip()
+                    if not name or name.lower() in stop or len(name) > 45:
+                        continue
+                    qty = ""
+                    qm = re.search(r"([0-9]+(?:[.,][0-9]+)?)\s*(mm|cm|μm|um|mg|g|kg|mL|L|"
+                                   r"wt%|mol/L|MPa|°C|h|min)", sent)
+                    # Only a quantity next to the name belongs to it; "wet
+                    # thickness of 120 μm" is not the primer's amount.
+                    if qm and not re.search(r"\d", spec) and \
+                            abs(qm.start() - sent.lower().find(name.lower()[:8])) <= 30:
+                        qty = f"{qm.group(1)} {qm.group(2)}"
+                    row = [name, spec, qty, str(b.get("id") or ""), group]
+                    if row not in rows:
+                        rows.append(row)
+    if len(rows) <= 1:
+        return ""
+    return csv_text(rows)
+
+
 def _materials_csv(ctx: Ctx) -> str:
+    paper = _paper_materials_csv(ctx)
+    if paper:
+        return paper
     rows = [["item", "spec", "quantity", "source_in_log", "group"]]
     raw = _log_text(ctx)
     # Reagent lists often sit in a second file (`reagents.md`), not the log.
@@ -5760,7 +6131,13 @@ def write_required(out_dir: str, required: List[str], *, profile: str,
                     if re.search(r"manuscript|正文|draft", str(name), re.I):
                         src = str(meta.get("text") or "")
                         break
-            if src and _norm_text(content) == _norm_text(src):
+            if src and _norm_text(content) == _norm_text(src) and \
+                    os.path.basename(rel) != "manuscript_cited.md":
+                # A rewrite that changed nothing is not a deliverable.  The
+                # cited manuscript is the exception: when every citation is
+                # already correct the correct artefact is the manuscript
+                # itself, and omitting it made the refs package report an
+                # empty required file.
                 written.append({"path": rel,
                                 "bytes": os.path.getsize(path) if os.path.exists(path) else 0,
                                 "role": None, "copy_of_input": True})
