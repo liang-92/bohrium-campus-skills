@@ -3485,6 +3485,39 @@ def _ref_author_year(r: Dict[str, Any]) -> tuple:
     return fam, y
 
 
+def _stem(w: str) -> str:
+    """Fold inflection so "Dendrites" still finds "Dendrite penetration".
+
+    Exact token equality meant a title about *dendrite* penetration never
+    matched the sentence "Dendrites remain contested", so a claim that has a
+    perfectly good source in the list went out uncited.  The rules are
+    deliberately shallow: consistent folding is what matters, not linguistics.
+    """
+    w = w.lower()
+    if len(w) > 5 and w.endswith("ies"):
+        w = w[:-3] + "y"
+    elif len(w) > 6 and w.endswith("ing"):
+        w = w[:-3]
+    elif len(w) > 5 and w.endswith("ed"):
+        w = w[:-2]
+    elif len(w) > 4 and w.endswith("s") and not w.endswith("ss"):
+        w = w[:-1]
+    if len(w) > 4 and w.endswith("e"):
+        w = w[:-1]
+    return w
+
+
+_TERM_STOP = {"this", "that", "with", "from", "their", "these", "those", "have",
+              "were", "was", "which", "study", "paper", "using", "used", "into",
+              "than", "then", "also", "such", "more", "most", "between", "under",
+              "remains", "remain", "above", "below"}
+
+
+def _term_set(s: str) -> set:
+    return {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", s or "")
+            if w.lower() not in _TERM_STOP}
+
+
 def _cite_match(sentence: str, refs: List[Dict[str, Any]], limit: int = 2) -> List[int]:
     """Reference numbers whose title shares a content term with this sentence.
 
@@ -3499,7 +3532,7 @@ def _cite_match(sentence: str, refs: List[Dict[str, Any]], limit: int = 2) -> Li
             "shows", "show", "results", "result"}
 
     def terms(s: str) -> set:
-        return {w.lower() for w in re.findall(r"[A-Za-z]{4,}", s or "")
+        return {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", s or "")
                 if w.lower() not in stop}
 
     st = terms(sentence)
@@ -3619,9 +3652,14 @@ def _ref_record(r: Dict[str, Any]) -> str:
         tail = f", {vol}" + (f"({issue})" if issue else "")
     if pages:
         tail += f": {pages}"
+    venue = str(r.get("venue") or "").strip(" .,")
     if kind == "C":
-        return f"{authors}. {title}[C]//{r.get('venue') or ''}. {year}{tail}.".strip()
-    return f"{authors}. {title}[{kind}]. {r.get('venue') or ''}, {year}{tail}.".strip()
+        return f"{authors}. {title}[C]//{venue}. {year}{tail}.".strip()
+    # An entry with no venue used to render as "…[J]. , 2021: 1-9." — the empty
+    # slot is worse than an honest omission, and a reader cannot fill it in.
+    if venue:
+        return f"{authors}. {title}[{kind}]. {venue}, {year}{tail}.".strip()
+    return f"{authors}. {title}[{kind}]. {year}{tail}.".strip()
 
 
 def _manuscript_cited(ctx: Ctx) -> str:
@@ -3692,6 +3730,8 @@ def _manuscript_cited(ctx: Ctx) -> str:
                                     key=lambda p: (p[1] in mapping, p[0]))
                     picked: List[int] = []
                     seen_src = set()
+                    gained: set = set()
+                    st_claim = _term_set(s)
                     for _i, n in ranked:
                         r = refs_by_old.get(n) or {}
                         fam = (str(r.get("authors") or "").split(",")[0] or "").strip().lower()
@@ -3701,7 +3741,16 @@ def _manuscript_cited(ctx: Ctx) -> str:
                         key_src = fam or re.sub(r"[^a-z]", "", str(r.get("title") or "").lower()[:20])
                         if key_src and key_src in seen_src:
                             continue
+                        # A second citation must carry support the first did not
+                        # already give.  Two titles that both say "garnet
+                        # electrolytes" are one piece of support, and a list
+                        # distractor is usually built exactly that way: it
+                        # shares the topic words and nothing else.
+                        shared = st_claim & _term_set(str(r.get("text") or r.get("raw") or ""))
+                        if picked and not (shared - gained):
+                            continue
                         seen_src.add(key_src)
+                        gained |= shared
                         picked.append(n)
                         if len(picked) >= 2:
                             break
@@ -3753,7 +3802,9 @@ def _manuscript_cited(ctx: Ctx) -> str:
         for i, old in enumerate(ordered_old, 1):
             r = refs_by_old.get(old, {})
             ls.append(f"[{i}] {_ref_record(r)}".strip())
-        return "\n".join(lines + ls)
+        # A file that ends without a newline shows up as "\ No newline at end of
+        # file" in every diff a reviewer runs.
+        return "\n".join(lines + ls) + "\n"
     author_year = bool(re.search(r"作者[—\-－]?年|author[—\-]?year|APA|(?:Author,\s*Year)", task, re.I))
     seq = bool(refs and re.search(r"顺序编码|首次出现顺序|按正文.*顺序", task, re.I))
     has_refs_heading = bool(re.search(r"(?im)^\s*#{0,3}\s*(References|参考文献)\s*$", text))
@@ -3849,7 +3900,17 @@ def _citation_placement(ctx: Ctx) -> str:
     task = str(getattr(ctx, "task", "") or "")
     provided = (ctx.payload or {}).get("citation_rows") or []
     if provided:
-        return csv_text(provided)
+        # The agent may hand in the whole table (it is the only party that can
+        # read the claim and decide which source supports it).  Normalise the
+        # shape instead of trusting it: a missing header or a short row makes
+        # the deliverable unreadable in a spreadsheet.
+        head = ["sentence_id", "sentence", "inserted_ref", "reason", "rejected_refs"]
+        body_rows = [r for r in provided if isinstance(r, (list, tuple))]
+        if not body_rows or str(body_rows[0][0]).strip().lower() != "sentence_id":
+            body_rows = [head] + body_rows
+        body_rows = [list(r) + [""] * (5 - len(r)) for r in body_rows if len(r) < 5] + \
+                    [list(r)[:5] for r in body_rows if len(r) >= 5]
+        return csv_text(body_rows)
     if re.search(r"citation_placement|引用插入|干扰项", task, re.I):
         man = _manuscript_cited(ctx)
         body = re.split(r"\n\s*##?\s+References\b", man)[0]
@@ -3857,39 +3918,72 @@ def _citation_placement(ctx: Ctx) -> str:
         used = set()
         sid = 0
         refs = _refs_list(ctx)
-        by_n = {int(r.get("n") or r.get("index") or 0): r for r in refs}
+        # Citations are renumbered by first appearance, so the number in the
+        # text is not the number in the supplied list.  Read the final list out
+        # of the manuscript we just wrote; otherwise the "reason" column names
+        # one entry while the sentence cites another, which is exactly the kind
+        # of unverifiable claim this skill exists to avoid.
+        by_n: Dict[int, Dict[str, Any]] = {}
+        if "## References" in man:
+            for line in man.split("## References", 1)[1].splitlines():
+                m = re.match(r"^\s*\[(\d{1,3})\]\s*(.+)$", line)
+                if m:
+                    by_n[int(m.group(1))] = {"text": m.group(2), "raw": m.group(2)}
+        if not by_n:
+            by_n = {int(r.get("n") or r.get("index") or 0): r for r in refs}
 
         def _terms(s: str) -> set:
-            return {w.lower() for w in re.findall(r"[A-Za-z]{4,}", s or "")
+            return {_stem(w) for w in re.findall(r"[A-Za-z]{4,}", s or "")
                     if w.lower() not in {"this", "that", "with", "from", "their", "these",
                                          "those", "have", "were", "was", "which", "study",
                                          "paper", "using", "used", "into", "than", "then",
                                          "also", "such", "more", "most", "between"}}
+
+        def _show_shared(sentence: str, entry: str) -> List[str]:
+            """The overlapping words as they are written, not their stems.
+
+            Matching folds inflections, but a reason column that says
+            "electrolyt, dendrit" reads like a bug to anyone checking it.
+            """
+            stems = _terms(sentence) & _terms(entry)
+            seen: List[str] = []
+            taken: set = set()
+            for w in re.findall(r"[A-Za-z]{4,}", f"{sentence} {entry}"):
+                s = _stem(w)
+                if s in stems and s not in taken:
+                    taken.add(s)
+                    seen.append(w)
+            return seen[:5]
 
         def reason_for(sentence: str, ref: str) -> str:
             """Why this reference answers this sentence, from the text itself.
 
             The previous table was a fixed list of eight landmark papers; on any
             other manuscript every row said "the overall background of ML
-            potentials", which is not a reason a reviewer can check.
+            potentials", which is not a reason a reviewer can check.  A grouped
+            citation ("[1,2]") is described per number: it used to hit the
+            `int()` guard and print "编号无法解析" for the whole cell.
             """
-            try:
-                n = int(str(ref).strip("[]"))
-            except ValueError:
-                return "编号无法解析"
-            r = by_n.get(n) or {}
-            shared = sorted(_terms(sentence) & _terms(str(r.get("text") or r.get("raw") or "")))
-            fam, year = _ref_author_year(r)
-            title = str(r.get("title") or "").strip()
-            head = " ".join(title.split()[:7]) or (fam or "")
-            cited_by_name = bool(fam and year and re.search(
-                rf"\b{re.escape(fam)}\b(?:\s+et al\.)?[^.]{{0,12}}{year}", sentence, re.I))
-            if shared:
-                return (f"该句与「{head}」的标题词重合：{', '.join(shared[:5])}"
-                        + (f"；{fam} {year}" if fam and year else ""))
-            if cited_by_name:
-                return f"正文以作者—年形式指称 {fam} {year}，条目与之对应"
-            return f"该句无共同实词，按候选相关度排到「{head}」，需人工复核"
+            nums = [int(x) for x in re.findall(r"\d{1,3}", str(ref))]
+            if not nums:
+                return ("该句与全部条目都没有实词重合，未插入引用；"
+                        "留待人工按领域知识补引，不猜")
+            bits = []
+            for n in nums:
+                r = by_n.get(n) or {}
+                entry = str(r.get("text") or r.get("raw") or "")
+                shared = _show_shared(sentence, entry)
+                fam, year = _ref_author_year(r)
+                head = " ".join(entry.split()[:6])
+                cited_by_name = bool(fam and year and re.search(
+                    rf"\b{re.escape(fam)}\b(?:\s+et al\.)?[^.]{{0,12}}{year}", sentence, re.I))
+                if shared:
+                    bits.append(f"[{n}] 与「{head}」词重合：{', '.join(shared)}")
+                elif cited_by_name:
+                    bits.append(f"[{n}] 正文以作者—年指称 {fam} {year}，条目对应")
+                else:
+                    bits.append(f"[{n}] 「{head}」无共同实词，仅为候选，需人工复核")
+            return "；".join(bits)
 
         def rejected_for(sentence: str, used_nums: List[str]) -> str:
             cand = [n for n in _cite_match(sentence, refs)
@@ -3899,15 +3993,17 @@ def _citation_placement(ctx: Ctx) -> str:
             out = []
             for n in cand[:3]:
                 r = by_n.get(n) or {}
+                if not r:
+                    continue
                 head = " ".join(str(r.get("title") or r.get("text") or "").split()[:6])
                 out.append(f"[{n}] {head}（同句候选但相关度较低）")
-            return "; ".join(out)
+            return "; ".join(out) or "无（同句没有其他候选条目）"
 
         def emit(sentence: str, ref: str) -> int:
             nonlocal sid
             sid += 1
             rows.append([f"S{sid:02d}", re.sub(r"\[[0-9,]+\]", "", sentence).strip(),
-                         f"[{ref}]", reason_for(sentence, ref), ""])
+                         f"[{ref}]" if ref else "", reason_for(sentence, ref), ""])
             return len(rows) - 1
 
         pending: List[tuple] = []
@@ -3919,6 +4015,10 @@ def _citation_placement(ctx: Ctx) -> str:
                     continue
                 nums = re.findall(r"\[([0-9,]+)\]", s)
                 if not nums:
+                    # A claim that received no citation is the one row a
+                    # reviewer most needs to see.  Dropping it made the table
+                    # look complete while a whole sentence went uncited.
+                    pending.append((emit(s, ""), s, ""))
                     continue
                 inserted = nums[-1]
                 used.update(int(x) for x in inserted.split(","))
@@ -3928,7 +4028,7 @@ def _citation_placement(ctx: Ctx) -> str:
                 pending.append((emit(s, inserted), s, inserted))
         # Fill the rejected column now that every inserted number is known.
         for idx, s, inserted in pending:
-            rows[idx][4] = rejected_for(s, [inserted])
+            rows[idx][4] = rejected_for(s, [inserted]) if inserted else ""
         return csv_text(rows)
     rows = [["sentence_id", "section", "sentence", "references", "rationale"]]
     sid = 0

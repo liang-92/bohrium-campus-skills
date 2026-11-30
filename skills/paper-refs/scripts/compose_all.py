@@ -62,6 +62,57 @@ def parse_ref_entry(text: str) -> Dict[str, Any]:
         kind = tm.group(1)
 
     head = body.split(".")[0].strip(" .,")
+    # "Chen et al. (2021). Garnet electrolytes: conductivity revisited.
+    #  J. Power Sources 480: 229-240." — the author run has no comma at all, so
+    # the comma walk below finds nothing and the year in parentheses is taken
+    # as the title ("(2021)"), with the venue and volume lost.  The "(year)."
+    # pivot is unambiguous: everything before it is the author run, the next
+    # sentence is the title, the rest is venue + volume + pages.
+    ay = re.match(r"^(?P<auth>[^()]{2,160}?)\s*\(\s*(?P<yr>(?:19|20)\d{2}[a-z]?)\s*\)"
+                  r"\s*[.,]?\s*(?P<rest>.+)$", body, re.S)
+    if ay and not re.search(r"\b(19|20)\d{2}\b", ay.group("auth")):
+        auth = re.sub(r"\s+", " ", ay.group("auth")).strip(" .,")
+        rest_ay = re.sub(r"\s+", " ", ay.group("rest")).strip()
+        tm_ay = re.match(r"^(?P<title>.+?)\.\s+(?P<tail>.+)$", rest_ay)
+        if tm_ay and len(auth) >= 2 and len(tm_ay.group("title")) >= 6:
+            title_ay = tm_ay.group("title").strip(" .,;")
+            tail_ay = tm_ay.group("tail").strip()
+            # A trailing DOI is a field of its own, not part of the venue.  With
+            # it left in place every anchored venue/volume regex fails and the
+            # whole tail is swallowed as the journal name.
+            tail_ay = re.sub(r"[\s,;]*\bdoi:\s*\S+\.?\s*$", "", tail_ay, flags=re.I).strip()
+            tail_ay = tail_ay.rstrip(".")
+            venue_ay = vol_ay = issue_ay = pages_ay = ""
+            vm_ay = re.match(r"^(?P<venue>.+?)\s+(?P<vol>\d{1,4})"
+                             r"(?:\((?P<issue>\d{1,3})\))?\s*:\s*"
+                             r"(?P<pages>\d{1,6}(?:\s*[–—-]\s*\d{1,6})?)\.?\s*$", tail_ay)
+            if not vm_ay:
+                vm_ay = re.match(r"^(?P<venue>[^.]+?)\.?\s+(?P<vol>\d{1,4})\s*,\s*"
+                                 r"(?P<pages>\d{1,6}(?:\s*[–—-]\s*\d{1,6})?)\.?\s*$", tail_ay)
+            if vm_ay:
+                venue_ay = re.sub(r"\s+", " ", vm_ay.group("venue")).strip(" .,;")
+                vol_ay = vm_ay.group("vol")
+                issue_ay = (vm_ay.groupdict().get("issue") or "")
+                pages_ay = re.sub(r"\s*[–—]\s*", "-", vm_ay.group("pages"))
+            else:
+                venue_ay = re.sub(r"\s+", " ", re.sub(r"\s+\d{1,4}\s*$", "", tail_ay)).strip(" .,;")
+            if not kind:
+                hint_ay = f"{venue_ay} {title_ay}"
+                if re.search(r"proceedings|conference|workshop|symposium|proc\.|neurips|acl\b|"
+                             r"emnlp|iclr|icml|cvpr|iccv|aaai", hint_ay, re.I):
+                    kind = "C"
+                elif re.search(r"standard|specification|compilation", hint_ay, re.I):
+                    kind = "S"
+                elif re.search(r"arxiv|preprint|\bcorr\b", hint_ay, re.I):
+                    kind = "EB/OL"
+                elif re.search(r"\bed\.|press\b|publisher|springer|wiley|elsevier", hint_ay, re.I):
+                    kind = "M"
+                else:
+                    kind = "J"
+            return {"authors": auth[:200], "title": title_ay[:180], "venue": venue_ay[:160],
+                    "type": kind, "year": ay.group("yr"),
+                    "volume": vol_ay, "issue": issue_ay, "pages": pages_ay,
+                    "doi": doi.group(0).rstrip(".") if doi else "", "raw": text[:600]}
     if 5 <= len(head) <= 180 and not re.search(r"\b(19|20)\d{2}\b", head):
         authors, rest = head, body[len(head):].lstrip(". ")
     else:

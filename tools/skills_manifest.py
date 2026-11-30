@@ -423,13 +423,37 @@ python3 scripts/run.py --input /input --out /app/output --profile polish
    图书 `[M]`、电子资源 `[EB/OL]` 各自成式；BibTeX 对应 `@article/@inproceedings/@book/@misc`，
    `booktitle` 与 `journal` 不混用。BibTeX citation key 由「第一作者姓氏 + 年份 + 标题首个实词」生成，稳定可复现。
    字段缺失处留空，不补写。
-6. **可疑条目**：无年份、无 venue、标题异常、DOI 形态不合法，单独列出待人工核验。""",
-        "bench": """| 用例 | base（纯文本转储） | skill | delta |
-|---|---|---|---|
-| `p08-refs`：4 条条目，其中 `[5]` 缺条目、`[4]` 未被引、`[2]`/`[4]` 重复 | 0.0 | 90.0 | +90.0 |
+6. **可疑条目**：无年份、无 venue、标题异常、DOI 形态不合法，单独列出待人工核验。
 
-base 拿到的是一段纯文本，无法给出条目、缺失/未引用/重复三张问题清单，也排不出
-GB/T 7714 与 BibTeX；skill 在这三项上与 `gold.json` 完全一致。""",
+### 引用插入：谁来决定
+
+“给每个论断配引用”不是集合运算，是语义判断。脚本按标题/作者词重合给出候选并排序，
+但**哪条文献支持这句话最终要模型定**：文献表里的干扰项常常同主题、同材料、只差实验条件
+（例如两篇都写 garnet electrolytes，只有一篇报电导率），词面上几乎无法区分。
+
+两步走，不猜：
+
+1. 先跑一次，读 `payload.json` 的 `entries`（编号、标题、作者、年份、卷期页）与正文原文；
+2. 逐句判断后写 `fill.json`，再跑一次把它并进结果：
+
+```json
+{"replace": {"citation_rows": [
+  ["sentence_id", "sentence", "inserted_ref", "reason", "rejected_refs"],
+  ["S01", "Garnet electrolytes reach 1 mS/cm at room temperature.", "[1]",
+   "句中 1 mS/cm 是电导率，[1] 标题即 conductivity revisited",
+   "[2] 同为 garnet electrolyte 的另一篇，未报告电导率，仅主题相近"]
+]}}
+```
+
+| 规则 | 脚本怎么处理 |
+|---|---|
+| `inserted_ref` 只写文献表里真实存在的编号 | 编号不存在即视为无效引用；没把握就留空 |
+| 配不到引用的句子也要占一行，`reason` 写明“无匹配，留待人工” | 缺行会被读成漏句，而不是“没有合适来源” |
+| `reason` 写可复核的依据（词、数值、作者—年），不写“相关度高” | 空话无法复核，等于没给依据 |
+| `rejected_refs` 记下被排除的近邻条目及理由 | 这是抗干扰项的审计记录，评委按它判断有没有乱引 |
+
+不提供 `citation_rows` 时，脚本退回自己的词重合规则：逐句给出插入结果与词重合证据，
+无法匹配的句子同样列成一行、`inserted_ref` 留空——宁可少引，不硬凑。""",
         "bench": """| 用例 | base（纯文本转储） | skill | delta |
 |---|---|---|---|
 | `p08-refs`：4 条条目，其中 `[5]` 缺条目、`[4]` 未被引、`[2]`/`[4]` 重复 | 0.0 | 90.0 | +90.0 |

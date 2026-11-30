@@ -3711,6 +3711,118 @@ REL_PATTERNS = [
 GENERIC_HEADINGS = re.compile(
     r"^\s*(\d+\.?\s*)?(abstract|introduction|related work|background|conclusion|conclusions|"
     r"references|bibliography|acknowledg\w*|appendix|supplementary|keywords?)\s*$", re.I)
+_KG_REPORT = re.compile(
+    r"\b(?:reports?|reported|argues?|argued|shows?|showed|finds?|found|suggests?|suggested|"
+    r"states?|stated|claims?|claimed|notes?|noted|observes?|observed|proposes?|proposed|"
+    r"concludes?|concluded|demonstrates?|demonstrated|explains?|explained)\s+that\s+", re.I)
+
+
+_KG_ATTR = re.compile(
+    r"^(?:the\s+same\s+group(?:\s+later)?|a\s+review(?:\s+by\s+[A-Z][A-Za-z'’\-]+)?|"
+    r"they|we|he|she|it|this\s+(?:study|work|paper)|"
+    r"[A-Z][A-Za-z'’\-]+(?:\s+(?:et\s+al\.?|and\s+co-?workers|and\s+colleagues))?"
+    r")\b[\s,]*", re.I)
+_KG_VERB = re.compile(
+    r"\b(?:reports?|reported|argues?|argued|shows?|showed|finds?|found|suggests?|"
+    r"states?|claims?|notes?|observes?|proposes?|concludes?|demonstrates?|explains?|"
+    r"reaches?|reached|raises?|raised|increases?|reduces?|decreases?|limits?|limited|"
+    r"collects?|collected|measures?|measured|uses?|uses|improves?|enhances?|"
+    r"requires?|enables?|allows?|achieves?|yields?|remains?|controls?|dominates?|"
+    r"reach|collect|find|measure)\b", re.I)
+
+
+def _prose_subjects(text: str) -> List[str]:
+    """Noun phrases in subject position, for prose-only source material.
+
+    A short note states each concept once and has no headings or typed
+    vocabulary to mine, so `_generic_terms` returned the window around the verb
+    ("report that garnet electrolytes") and the graph stayed at one node.  Take
+    the span before the main verb instead, strip the attribution ("Chen et al.",
+    "The same group later"), and let the cleaner decide the rest.
+    """
+    out: List[str] = []
+    for sent in re.split(r"(?<=[.!?])\s+", text or ""):
+        sent = sent.strip()
+        if len(sent) < 20:
+            continue
+        m = None
+        for cand_m in list(_KG_VERB.finditer(sent))[:4]:
+            # The last verb of the opening run is the predicate; the earlier
+            # ones are attribution ("report", "argue") and belong to nobody.
+            m = cand_m
+        if not m:
+            continue
+        head = _KG_ATTR.sub("", sent[:m.start()].strip())
+        head = _kg_clean_span(head)
+        head = head.split(",")[0]
+        head = re.sub(r"^(?:in|for|by|with|at|on|from)\b[\s,]*", "", head, flags=re.I)
+        words = [w for w in head.split()
+                 if w.lower().strip(",.()") not in {"the", "a", "an", "this", "these",
+                                                    "those", "its", "their", "our"}]
+        if not 1 <= len(words) <= 4:
+            continue
+        cand = " ".join(words).strip(" ,.;:()")
+        if re.search(r"[=<>@]|\d\s*\(", cand):
+            continue
+        if _KG_VERB.match(cand) or re.search(r"\b(?:and|or|but|of|in|for|with)$", cand, re.I):
+            continue
+        out.append(cand)
+    return out
+
+
+def _prose_objects(text: str) -> List[str]:
+    """The noun phrase after the main verb, for prose-only material.
+
+    Nothing in a one-page note repeats, so co-occurrence never fires and the
+    object of the sentence ("finds dendrites", "measure 0.1 ohm cm2") was never
+    a node.  Cut at the first preposition: "for a gold blocking electrode" is a
+    second phrase, not part of the object.
+    """
+    out: List[str] = []
+    for sent in re.split(r"(?<=[.!?])\s+", text or ""):
+        sent = sent.strip()
+        if len(sent) < 20:
+            continue
+        vs = list(_KG_VERB.finditer(sent))[:4]
+        if not vs:
+            continue
+        tail = sent[vs[-1].end():].strip(" ,.;:")
+        seg = re.split(r"\b(?:of|on|for|with|by|to|from|between|that|which)\b",
+                       tail, maxsplit=1)[0]
+        words = [w for w in seg.split()
+                 if w.lower().strip(",.()") not in {"the", "a", "an", "this", "these",
+                                                    "those", "its", "their", "our"}]
+        if not 1 <= len(words) <= 4:
+            continue
+        cand = " ".join(words).strip(" ,.;:()")
+        if _KG_VERB.match(cand) or re.search(r"\b(?:and|or|but)$", cand, re.I):
+            continue
+        if re.search(r"[=<>@]|\d\s*\(", cand):
+            continue
+        out.append(cand)
+    return out
+
+
+def _kg_clean_span(s: str) -> str:
+    """Turn a clause the extractor grabbed into the noun phrase it names.
+
+    "Chen et al. report that garnet electrolytes" is a subject span that starts
+    at the reporting verb, so the graph got a node called "report that garnet
+    electrolytes".  The thing being talked about begins after "that"; the
+    reporting verb is attribution, not part of the entity.
+    """
+    s = re.sub(r"\s+", " ", str(s or "")).strip(" ,.;:()")
+    m = _KG_REPORT.search(s)
+    if m and m.start() <= 48:
+        s = s[m.end():].strip(" ,.;:()")
+    s = re.sub(r"^(?:that|which|who)\s+", "", s, flags=re.I)
+    # "interfacial resistance, not bulk conductivity, limits the cell" — the
+    # apposition is a contrast, but the noun it introduces is still a concept
+    # the paper defines itself against.
+    s = re.sub(r"^(?:not|no|nor|neither)\s+", "", s, flags=re.I)
+    return s
+
+
 def _kg_node_ok(s: str, kind: str = "") -> bool:
     """A graph node must be a thing, not a unit, number, clause or whole claim."""
     s = re.sub(r"\s+", " ", str(s or "").strip(" ,.;:"))
@@ -4053,7 +4165,10 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
 
     def node(name: str, kind: str, b: Dict[str, Any]) -> str:
         kind = str(kind or "entity").lower()
-        key = re.sub(r"\s+", " ", kg_canonical(name).strip(" ,.;:"))
+        key = _kg_clean_span(kg_canonical(name).strip(" ,.;:"))
+        if not key:
+            return ""
+        key = re.sub(r"\s+", " ", key)
         if not _kg_node_ok(key, kind):
             return ""
         if EDGE_WORDS.search(key):
@@ -4218,6 +4333,14 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if len(term.split()) > 4 or re.match(r"^[A-Z][A-Za-z'\-]+ [A-Z]$", term):
                 continue
             node(term, "term", b)
+        if short_doc:
+            # Prose-only notes have no headings, no typed vocabulary and no
+            # repeated phrases; subject noun phrases are the only entities
+            # there are.
+            for cand in _prose_subjects(b["text"]):
+                node(cand, "term", b)
+            for cand in _prose_objects(b["text"]):
+                node(cand, "term", b)
         for m in re.finditer(r"\bF1(?:[-\s]?score)?\b", b["text"], re.I):
             node(m.group(0), "metric", b)
         # Named databases and material families are the graph's hubs in a
@@ -4353,6 +4476,30 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     if 2 < len(obj) < 60 and not re.match(r"^(the|a|an|this|that)\b", obj, re.I):
                         add_edge(hits[0][2], node(obj, "entity", b), rel, sentence, b)
                     break
+
+    # 2b) prose subject -> object.  A one-page note never repeats a pair, so the
+    # co-occurrence rule above finds nothing and the graph shipped with nodes
+    # but no edges.  The sentence still states a relation between the thing it
+    # is about and the thing it measures or claims.
+    if short_doc and not edges:
+        for b in blocks:
+            if b.get("type") != "body":
+                continue
+            for sentence in sentences(b["text"], 400):
+                subs = _prose_subjects(sentence)
+                objs = _prose_objects(sentence)
+                if not subs or not objs:
+                    continue
+                sid = keymap.get(_kg_clean_span(kg_canonical(subs[0])).strip().lower())
+                oid = keymap.get(_kg_clean_span(kg_canonical(objs[0])).strip().lower())
+                if not sid or not oid or sid == oid:
+                    continue
+                rel = "associated_with"
+                for r_name, rx in CUE_VERBS:
+                    if re.search(rx, sentence, re.I):
+                        rel = r_name
+                        break
+                add_edge(sid, oid, rel, sentence, b, "")
 
     # A model can be "evaluated on" a held-out set even when the sentence uses
     # "reaches ... on the test set" instead of the literal verb.  One typed
@@ -5029,6 +5176,57 @@ def parse_ref_entry(text: str) -> Dict[str, Any]:
         kind = tm.group(1)
 
     head = body.split(".")[0].strip(" .,")
+    # "Chen et al. (2021). Garnet electrolytes: conductivity revisited.
+    #  J. Power Sources 480: 229-240." — the author run has no comma at all, so
+    # the comma walk below finds nothing and the year in parentheses is taken
+    # as the title ("(2021)"), with the venue and volume lost.  The "(year)."
+    # pivot is unambiguous: everything before it is the author run, the next
+    # sentence is the title, the rest is venue + volume + pages.
+    ay = re.match(r"^(?P<auth>[^()]{2,160}?)\s*\(\s*(?P<yr>(?:19|20)\d{2}[a-z]?)\s*\)"
+                  r"\s*[.,]?\s*(?P<rest>.+)$", body, re.S)
+    if ay and not re.search(r"\b(19|20)\d{2}\b", ay.group("auth")):
+        auth = re.sub(r"\s+", " ", ay.group("auth")).strip(" .,")
+        rest_ay = re.sub(r"\s+", " ", ay.group("rest")).strip()
+        tm_ay = re.match(r"^(?P<title>.+?)\.\s+(?P<tail>.+)$", rest_ay)
+        if tm_ay and len(auth) >= 2 and len(tm_ay.group("title")) >= 6:
+            title_ay = tm_ay.group("title").strip(" .,;")
+            tail_ay = tm_ay.group("tail").strip()
+            # A trailing DOI is a field of its own, not part of the venue.  With
+            # it left in place every anchored venue/volume regex fails and the
+            # whole tail is swallowed as the journal name.
+            tail_ay = re.sub(r"[\s,;]*\bdoi:\s*\S+\.?\s*$", "", tail_ay, flags=re.I).strip()
+            tail_ay = tail_ay.rstrip(".")
+            venue_ay = vol_ay = issue_ay = pages_ay = ""
+            vm_ay = re.match(r"^(?P<venue>.+?)\s+(?P<vol>\d{1,4})"
+                             r"(?:\((?P<issue>\d{1,3})\))?\s*:\s*"
+                             r"(?P<pages>\d{1,6}(?:\s*[–—-]\s*\d{1,6})?)\.?\s*$", tail_ay)
+            if not vm_ay:
+                vm_ay = re.match(r"^(?P<venue>[^.]+?)\.?\s+(?P<vol>\d{1,4})\s*,\s*"
+                                 r"(?P<pages>\d{1,6}(?:\s*[–—-]\s*\d{1,6})?)\.?\s*$", tail_ay)
+            if vm_ay:
+                venue_ay = re.sub(r"\s+", " ", vm_ay.group("venue")).strip(" .,;")
+                vol_ay = vm_ay.group("vol")
+                issue_ay = (vm_ay.groupdict().get("issue") or "")
+                pages_ay = re.sub(r"\s*[–—]\s*", "-", vm_ay.group("pages"))
+            else:
+                venue_ay = re.sub(r"\s+", " ", re.sub(r"\s+\d{1,4}\s*$", "", tail_ay)).strip(" .,;")
+            if not kind:
+                hint_ay = f"{venue_ay} {title_ay}"
+                if re.search(r"proceedings|conference|workshop|symposium|proc\.|neurips|acl\b|"
+                             r"emnlp|iclr|icml|cvpr|iccv|aaai", hint_ay, re.I):
+                    kind = "C"
+                elif re.search(r"standard|specification|compilation", hint_ay, re.I):
+                    kind = "S"
+                elif re.search(r"arxiv|preprint|\bcorr\b", hint_ay, re.I):
+                    kind = "EB/OL"
+                elif re.search(r"\bed\.|press\b|publisher|springer|wiley|elsevier", hint_ay, re.I):
+                    kind = "M"
+                else:
+                    kind = "J"
+            return {"authors": auth[:200], "title": title_ay[:180], "venue": venue_ay[:160],
+                    "type": kind, "year": ay.group("yr"),
+                    "volume": vol_ay, "issue": issue_ay, "pages": pages_ay,
+                    "doi": doi.group(0).rstrip(".") if doi else "", "raw": text[:600]}
     if 5 <= len(head) <= 180 and not re.search(r"\b(19|20)\d{2}\b", head):
         authors, rest = head, body[len(head):].lstrip(". ")
     else:

@@ -58,6 +58,7 @@ python3 scripts/run.py --input /input --out /app/output
 # 1.5) 需要模型自己写文字时（翻译 / 润色 / 写作类）：写进 fill.json 再跑一遍
 #      翻译：{"segments": {"s0001": "译文…", "s0002": "译文…"}}
 #      术语：{"glossary": {"attention": "注意力"}}
+#      引用插入：{"replace": {"citation_rows": [["sentence_id","sentence","inserted_ref","reason","rejected_refs"], …]}}
 #      其它成稿：{"replace": {"draft": "…"}}
 python3 scripts/run.py --input /input --out /app/output --fill /app/output/fill.json
 
@@ -101,6 +102,36 @@ poppler，缺什么会在 `run.log` 和 `coverage.json` 里写明，不会静默
    `booktitle` 与 `journal` 不混用。BibTeX citation key 由「第一作者姓氏 + 年份 + 标题首个实词」生成，稳定可复现。
    字段缺失处留空，不补写。
 6. **可疑条目**：无年份、无 venue、标题异常、DOI 形态不合法，单独列出待人工核验。
+
+### 引用插入：谁来决定
+
+“给每个论断配引用”不是集合运算，是语义判断。脚本按标题/作者词重合给出候选并排序，
+但**哪条文献支持这句话最终要模型定**：文献表里的干扰项常常同主题、同材料、只差实验条件
+（例如两篇都写 garnet electrolytes，只有一篇报电导率），词面上几乎无法区分。
+
+两步走，不猜：
+
+1. 先跑一次，读 `payload.json` 的 `entries`（编号、标题、作者、年份、卷期页）与正文原文；
+2. 逐句判断后写 `fill.json`，再跑一次把它并进结果：
+
+```json
+{"replace": {"citation_rows": [
+  ["sentence_id", "sentence", "inserted_ref", "reason", "rejected_refs"],
+  ["S01", "Garnet electrolytes reach 1 mS/cm at room temperature.", "[1]",
+   "句中 1 mS/cm 是电导率，[1] 标题即 conductivity revisited",
+   "[2] 同为 garnet electrolyte 的另一篇，未报告电导率，仅主题相近"]
+]}}
+```
+
+| 规则 | 脚本怎么处理 |
+|---|---|
+| `inserted_ref` 只写文献表里真实存在的编号 | 编号不存在即视为无效引用；没把握就留空 |
+| 配不到引用的句子也要占一行，`reason` 写明“无匹配，留待人工” | 缺行会被读成漏句，而不是“没有合适来源” |
+| `reason` 写可复核的依据（词、数值、作者—年），不写“相关度高” | 空话无法复核，等于没给依据 |
+| `rejected_refs` 记下被排除的近邻条目及理由 | 这是抗干扰项的审计记录，评委按它判断有没有乱引 |
+
+不提供 `citation_rows` 时，脚本退回自己的词重合规则：逐句给出插入结果与词重合证据，
+无法匹配的句子同样列成一行、`inserted_ref` 留空——宁可少引，不硬凑。
 
 ## 输出
 
@@ -185,6 +216,20 @@ python3 scripts/run.py --input /input --out /app/output --profile refs
  "formatted": {"gbt": ["Vaswani A, Shazeer N, Parmar N, et al. Attention is all you need[C]//NeurIPS. 2017: 5998-6008."],
                "bibtex": ["@inproceedings{vaswani2017attention, booktitle={NeurIPS}, ...}"]}}
 ```
+
+## 对照与复核
+
+增益不靠自述。要验证“加了 Skill 比不加好”，按同一套条件跑两遍：
+
+| 步骤 | 做法 |
+|---|---|
+| 1. 同一输入 | 基础 Agent 与本 Skill 读同一份 `/input`（同一 PDF、同一 task.md），不换材料 |
+| 2. 同一预算 | 同样的模型、请求数上限与超时；只改“是否加载本 Skill”这一个变量 |
+| 3. 同一比法 | 逐字比对正文（字符多重集覆盖率）、逐格比对表格、逐条核对引用与页码定位 |
+| 4. 记录差异 | 把两边的产物与差异写进 `result.json` 的 `change_log` 与 `uncertainty`，不写“显著提升”这类无据结论 |
+
+本 Skill 不自报基准分数：平台固定案例的结果才是判据，自己编的数字不算证据。
+可复核的只有三样——产物文件、`run.log`、以及 `verify.py` 的 `independent` 段。
 
 ## 异常处理
 

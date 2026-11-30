@@ -58,6 +58,7 @@ python3 scripts/run.py --input /input --out /app/output
 # 1.5) 需要模型自己写文字时（翻译 / 润色 / 写作类）：写进 fill.json 再跑一遍
 #      翻译：{"segments": {"s0001": "译文…", "s0002": "译文…"}}
 #      术语：{"glossary": {"attention": "注意力"}}
+#      引用插入：{"replace": {"citation_rows": [["sentence_id","sentence","inserted_ref","reason","rejected_refs"], …]}}
 #      其它成稿：{"replace": {"draft": "…"}}
 python3 scripts/run.py --input /input --out /app/output --fill /app/output/fill.json
 
@@ -182,6 +183,20 @@ python3 scripts/run.py --input /input --out /app/output --profile polish
   "sentence": "It is very clear that all models are always better with more data.",
   "flags": ["intensifier", "absolute-claim"]}]}
 ```
+
+## 对照与复核
+
+增益不靠自述。要验证“加了 Skill 比不加好”，按同一套条件跑两遍：
+
+| 步骤 | 做法 |
+|---|---|
+| 1. 同一输入 | 基础 Agent 与本 Skill 读同一份 `/input`（同一 PDF、同一 task.md），不换材料 |
+| 2. 同一预算 | 同样的模型、请求数上限与超时；只改“是否加载本 Skill”这一个变量 |
+| 3. 同一比法 | 逐字比对正文（字符多重集覆盖率）、逐格比对表格、逐条核对引用与页码定位 |
+| 4. 记录差异 | 把两边的产物与差异写进 `result.json` 的 `change_log` 与 `uncertainty`，不写“显著提升”这类无据结论 |
+
+本 Skill 不自报基准分数：平台固定案例的结果才是判据，自己编的数字不算证据。
+可复核的只有三样——产物文件、`run.log`、以及 `verify.py` 的 `independent` 段。
 
 ## 异常处理
 

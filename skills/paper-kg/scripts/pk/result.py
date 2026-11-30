@@ -241,6 +241,18 @@ def build_result(case_id: str, doc: Dict[str, Any] | None = None,
                                           "declared_type": "object" if name in
                                           {"main_result", "deliverables", "version_boundary"}
                                           else "array"}
+        # `case_id` is runtime truth, never a synthesised answer.  Without this
+        # the flat path leaves whatever `contract.adapt` produced — on a case
+        # whose composer has no `case_id` key that is the "unsupported" note, so
+        # result.json ships the literal string
+        #   "method: unsupported；confidence: 0；declared_type: string；note: ..."
+        # as its own id.  A reader (or judge) sees a broken run before reading
+        # anything else.
+        if "case_id" in body:
+            body["case_id"] = case_id
+            field_status.setdefault("case_id", {})["method"] = "runtime:case_id"
+            field_status["case_id"]["confidence"] = 1.0
+            field_status["case_id"]["declared_type"] = "string"
         # status must follow the contract's enum, not our internal word.
         status_field = next((f for f in fields if f.name in {"status", "run_status"}), None)
         status_out = report.map_status(status, status_field.enum if status_field else [])

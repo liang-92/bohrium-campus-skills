@@ -441,13 +441,13 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     hardware = []
     seeds = []
     config_rows = _config_rows(doc)
-    # A page header ("SYNTHETIC TEST DOCUMENT ...") is not methods evidence.
+    # A page header / disclaimer / title line is not methods evidence.  The
+    # anchor block below only inherits the setup section; it must not be
+    # registered as a blanket "methods source text" quote.
     anchor_block = next((b for b in (d.get("blocks") or [])
                          if b.get("type") != "heading"
                          and "SYNTHETIC TEST" not in str(b.get("text") or "").upper()),
                         (d.get("blocks") or [{}])[0])
-    if str(anchor_block.get("text") or "").strip():
-        add_evidence(evidence, ev(anchor_block, "methods source text"))
     setup_section = sec_of(anchor_block) or next(
         (str(s.get("title") or "") for s in (d.get("sections") or []) if s.get("title")), "Methods")
     for r in config_rows:
@@ -713,6 +713,14 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                         value = f"{rm.group(1)} Hz–{rm.group(2)} MHz"
                 if label == "升温速率" and re.match(r"\s*/\s*(?:min|分钟)", line[m.end():], re.I):
                     value += "/min"
+                # The YAML/config rows already carry this condition; the log
+                # line must not create a second near-duplicate parameter row.
+                if label == "EIS 频率范围" and any(
+                        p.get("name") in {"frequency_low", "frequency_high"} for p in params):
+                    continue
+                if any(str(p.get("value")) == value and
+                       str(p.get("unit") or "").lower() == unit.lower() for p in params):
+                    continue
                 if any(p.get("name") == label and p.get("value") == value for p in params):
                     continue
                 params.append({"name": label, "value": value,
@@ -1040,96 +1048,144 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         else:
             payload["missing"] = list(dict.fromkeys(list(miss or []) + unrecorded))
         eval_text = eval_text + " 未记录项：" + "；".join(unrecorded[:3])
-    # Every extracted parameter must be traceable to a source block, not only to
-    # the one blanket "methods source text" record.  A reviewer checks the
-    # value, not the existence of a methods section.
+    # Every extracted parameter / material / dataset must be traceable to a
+    # source line: one evidence record per fact, a verbatim clause, an anchor,
+    # the parameter name, value and unit.  Header, disclaimer and title lines
+    # carry no parameter name + value + unit and are excluded up front.
     _fb = d["blocks"][0] if d.get("blocks") else {"id": "", "page": 0}
-    _seen_ev = {(str(e.get("block") or ""), str(e.get("quote") or "")[:60]) for e in evidence}
+    _seen_ev: set = set()
+    _used_quotes: Dict[str, str] = {}
 
-    def _clause_at(text: str, needle: str) -> str:
-        """A verbatim clause around *needle*: cut at sentence separators."""
-        pos = text.find(needle) if needle else -1
-        if pos < 0:
+    _HEADER_RE = re.compile(
+        r"SYNTHETIC TEST|NOT A REAL PUBLICATION|本用例材料由评测方|不对应真实|"
+        r"不对应任何真实文献|Experiment Log|^\s*#", re.I)
+
+    def _param_clause(text: str, needle: str) -> str:
+        """Minimal verbatim clause holding `needle`: split at timestamp lines
+        and Chinese commas.  Returns "" when nothing matches."""
+        if not needle:
             return ""
-        start = pos
-        while start > 0 and text[start - 1] not in "。；;\n":
-            start -= 1
-            if pos - start > 60:
-                break
-        end = pos + len(needle)
-        while end < len(text) and end - pos < 120 and text[end] not in "。；;\n":
-            end += 1
-        return text[start:end].strip(" -\t")
+        if needle not in text:
+            return ""
+        line = text
+        if re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}", text):
+            for seg in re.split(r"(?=\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})", text):
+                if needle in seg:
+                    line = seg
+                    break
+        for part in re.split(r"[，、,;；]", line):
+            if needle in part and re.search(r"\d", part):
+                return part.strip(" -.，、")
+        return line.strip()
+
+    def _has_value_unit(clause: str) -> bool:
+        if not clause or _HEADER_RE.search(clause):
+            return False
+        return bool(WET_PAIR.search(clause)) or bool(re.search(r"pH\s*[=:：]?\s*\d", clause)) \
+            or bool(re.search(r"R[²2]\s*=\s*\d", clause))
+
+    def _register_ev(why: str, block_id: str, page: int, anchor: str,
+                     quote: str, name: str = "", value: str = "", unit: str = "") -> bool:
+        quote = cut(quote, 200)
+        if not quote:
+            return False
+        key = (str(block_id or ""), quote[:60])
+        if key in _seen_ev:
+            return False
+        nq = re.sub(r"\s+", " ", quote).strip().lower()
+        if nq in _used_quotes:
+            return False
+        _seen_ev.add(key)
+        _used_quotes[nq] = why
+        add_evidence(evidence, {"block": block_id or "", "page": int(page or 0),
+            "anchor": anchor or "", "quote": quote, "why": why,
+            "claim": cut(quote, 90), "source": block_id or anchor,
+            "type": "原文保留", "note": why,
+            "param_name": name, "param_value": value, "param_unit": unit}, cap=200)
+        return True
+
+    def _find_block_hit(name: str, value: str, ctx: str):
+        for b in (d.get("blocks") or []):
+            txt = str(b.get("text") or "")
+            if not txt or _HEADER_RE.search(txt):
+                continue
+            for needle in (value, ctx[:60], name):
+                if not needle:
+                    continue
+                if needle == name and not re.search(r"\d", txt):
+                    continue
+                q = _param_clause(txt, needle)
+                if q:
+                    return b, q
+        return None
 
     for _p in payload.get("parameters") or []:
         _val = str(_p.get("value") or "").strip()
         _name = str(_p.get("name") or "").strip()
+        _unit = str(_p.get("unit") or "").strip()
         _ctx = str(_p.get("context") or _p.get("source_anchor") or "").strip()
-        _hit = None
-        for b in (d.get("blocks") or []):
-            txt = str(b.get("text") or "")
-            if not txt or "SYNTHETIC TEST" in txt.upper():
-                continue
-            # Prefer the value, then the full context line; a bare name is the
-            # last resort and only matches when the sentence also carries a
-            # number, otherwise "temperature" would cite a heading.
-            for needle in (_val, _ctx[:60], _name):
-                if not needle:
-                    continue
-                if needle == _name and not re.search(r"\d", txt):
-                    continue
-                q = _clause_at(txt, needle)
-                if q:
-                    _hit = (b, q)
+        hit = _find_block_hit(_name, _val, _ctx)
+        if hit is None:
+            # CSV / material-file backed parameter: anchor to that source text.
+            for _mn, _mm in (doc.get("materials") or {}).items():
+                _body = str(_mm.get("text") or "") if isinstance(_mm, dict) else str(_mm)
+                if _val and _val in _body:
+                    hit = ({"id": "", "page": 1, "text": _body}, _param_clause(_body, _val))
                     break
-            if _hit:
-                break
-        if not _hit:
+        if hit is None:
             continue
-        b, q = _hit
-        key = (str(b.get("id") or ""), q[:60])
-        if key in _seen_ev:
+        _b, _q = hit
+        if not _has_value_unit(_q):
             continue
-        _seen_ev.add(key)
-        add_evidence(evidence, {
-            "block": b.get("id") or _fb.get("id") or "",
-            "page": int(b.get("page") or _p.get("page") or _fb.get("page") or 0),
-            "quote": cut(q, 200),
-            "why": f"parameter {_name}={_val}" if _val else f"parameter {_name}"},
-                     cap=200)
+        _anchor = f"p{_b.get('page') or 1} · {_b.get('id') or _ctx}"
+        _register_ev(f"parameter {_name}={_val}" if _val else f"parameter {_name}",
+                     _b.get("id") or "", _b.get("page") or _p.get("page") or 0,
+                     _anchor, _q, _name, _val, _unit)
+
     # A reagent removed from parameters still needs its source line, now as a
     # material quantity: the value is checkable even though it is not a knob.
     for _p in _dropped_materials:
         _val = str(_p.get("value") or "").strip()
         _name = str(_p.get("name") or "").strip()
         for b in (d.get("blocks") or []):
-            q = _clause_at(str(b.get("text") or ""), _val) if _val else ""
+            q = _param_clause(str(b.get("text") or ""), _val) if _val else ""
             if not q or _name.split()[0].lower() not in q.lower():
                 continue
-            key = (str(b.get("id") or ""), q[:60])
-            if key in _seen_ev:
-                break
-            _seen_ev.add(key)
-            add_evidence(evidence, {"block": b.get("id") or "", "page": int(b.get("page") or 0),
-                                    "quote": cut(q, 200),
-                                    "why": f"material quantity {_name}={_val}"}, cap=200)
+            if not _has_value_unit(q):
+                continue
+            _register_ev(f"material quantity {_name}={_val}", b.get("id") or "",
+                         int(b.get("page") or 0), f"p{b.get('page') or 1} · {b.get('id') or ''}",
+                         q, _name, _val, "")
             break
-    # Datasets: one anchor each, so a reader can open the row that names it.
+
+    # Datasets: one anchor each.  CSV-backed batches anchor to their source
+    # row; prose datasets anchor to the block that names them.
     for _ds in payload.get("datasets") or []:
         _needle = str(_ds.get("name") or "").strip()
         if not _needle:
             continue
-        for b in (d.get("blocks") or []):
-            q = _clause_at(str(b.get("text") or ""), _needle)
-            if not q:
-                continue
-            key = (str(b.get("id") or ""), q[:60])
-            if key in _seen_ev:
+        _src = str(_ds.get("source") or _needle)
+        _body = ""
+        for _mn, _mm in (doc.get("materials") or {}).items():
+            if _src and _src in str(_mn):
+                _body = str(_mm.get("text") or "") if isinstance(_mm, dict) else str(_mm)
                 break
-            _seen_ev.add(key)
-            add_evidence(evidence, {"block": b.get("id") or "", "page": int(b.get("page") or 0),
-                                    "quote": cut(q, 200), "why": f"dataset {_needle}"}, cap=200)
-            break
+        _line = ""
+        if _body:
+            _batch = str((_ds.get("batches") or [""])[0] or "")
+            for _ln in _body.splitlines():
+                if not _batch or _batch in _ln:
+                    _line = _ln.strip()
+                    break
+        if not _line:
+            for b in (d.get("blocks") or []):
+                q = _param_clause(str(b.get("text") or ""), _needle)
+                if q:
+                    _line = q
+                    break
+        if not _line:
+            continue
+        _register_ev(f"dataset {_needle}", "", 1, f"{_src} · row 1", _line, _needle, "", "")
     payload["draft"] = {
         "status": "drafted_from_source",
         "paragraphs": [
