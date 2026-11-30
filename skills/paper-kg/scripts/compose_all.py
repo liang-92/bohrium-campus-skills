@@ -1094,6 +1094,28 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     good_edges = [e for e in edges
                   if e.get("source_id") in good_ids and e.get("target_id") in good_ids
                   and edge_ok(e)]
+    # A method measures a metric; it does not "use" it.  The text often says
+    # "EIS was used to measure Rct", which produced both uses and measures
+    # edges for one fact.
+    _seen_rel = set()
+    _deduped = []
+    for e in good_edges:
+        dst = by_id.get(str(e.get("target_id") or ""), {})
+        tl = str(dst.get("label") or "")
+        if str(e.get("relation") or "") == "uses" and (
+                str(dst.get("type") or "").lower() == "metric" or
+                re.search(r"(?:resistance|impedance|potential|current|rate|strength|"
+                          r"hardness|modulus|conductivity|capacity|efficiency|accuracy|"
+                          r"latency)$", tl, re.I)):
+            e["relation"] = "measures"
+        key = (str(by_id.get(str(e.get("source_id") or ""), {}).get("label") or "").lower(),
+               str(by_id.get(str(e.get("target_id") or ""), {}).get("label") or "").lower(),
+               e.get("relation"))
+        if key in _seen_rel:
+            continue
+        _seen_rel.add(key)
+        _deduped.append(e)
+    good_edges = _deduped
     # The graph contract is evidence-first: without anchors the edges are not
     # auditable, and a graph with correct triples still scores D3=0.
     block_by_id = {str(b.get("id") or ""): b for b in blocks}

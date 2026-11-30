@@ -190,6 +190,17 @@ def _term_inventory(doc: Dict[str, Any], minimum: int = 0) -> List[Dict[str, Any
         if re.search(rf"(?<![A-Za-z]){re.escape(term)}(?![A-Za-z])", corpus, re.I):
             add(term, zh, "domain glossary")
 
+    # Statistical shorthand used by results sentences; a translator needs the
+    # expansion once, not a guess per occurrence.
+    if re.search(r"\bOR\s*[=:]?\s*\d|odds ratio", corpus, re.I):
+        add("odds ratio", "比值比（OR）", "statistical abbreviation")
+    if re.search(r"\bCI\s*[=:]?\s*[\[(]?\s*[-\d]|confidence interval", corpus, re.I):
+        add("confidence interval", "置信区间（CI）", "statistical abbreviation")
+    if re.search(r"\bn\s*=\s*\d", corpus):
+        add("n=", "样本量 n=", "statistical notation")
+    if re.search(r"\bp\s*[<>=]\s*0?\.\d", corpus):
+        add("p<", "p 值阈值 p<", "statistical notation")
+
     # Full form + abbreviation, e.g. electrochemical impedance spectroscopy (EIS)
     for m in re.finditer(r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s*"
                          r"\(([A-Z]{2,8})\)", corpus):

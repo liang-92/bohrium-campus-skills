@@ -1327,7 +1327,11 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
         tt = type_by.get(obj.lower(), "")
         # "EIS uses barrier resistance" and "EIS measures barrier resistance"
         # are one relation: a method does not use a metric, it measures it.
-        if pred == "uses" and tt == "Metric":
+        # `_kg_entities` often labels the object Entity before the node typer
+        # sees its head noun, so check the metric suffixes as well.
+        if pred == "uses" and (tt == "Metric" or re.search(
+                r"(?:resistance|impedance|potential|current|rate|strength|hardness|"
+                r"modulus|conductivity|capacity|efficiency|accuracy|latency)$", obj, re.I)):
             pred = "measures"
         key = (sub.lower(), pred, obj.lower())
         if key in seen:
@@ -2306,6 +2310,19 @@ def _graph(ctx: Ctx, key: str = "graph") -> str:
     edges += [dict(e) for e in (p.get("typed_edges") or []) if isinstance(e, dict)]
     for e in edges:
         e.setdefault("relation", e.get("predicate") or "related_to")
+    # The composer graph and the typed pass can both report the same triple
+    # (same labels, same predicate).  Ship it once.
+    _seen_edge = set()
+    _uniq_edges = []
+    for e in edges:
+        key = (str(e.get("source") or "").strip().lower(),
+               str(e.get("target") or "").strip().lower(),
+               str(e.get("relation") or ""))
+        if key in _seen_edge:
+            continue
+        _seen_edge.add(key)
+        _uniq_edges.append(e)
+    edges = _uniq_edges
     for i, n in enumerate(nodes):
         n.setdefault("id", f"n{i + 1:03d}")
         n.setdefault("label", "")
@@ -2396,6 +2413,16 @@ def _graph(ctx: Ctx, key: str = "graph") -> str:
         e.setdefault("target", label_of.get(e["target_id"]))
         e["source"] = label_of.get(e["source_id"], e.get("source"))
         e["target"] = label_of.get(e["target_id"], e.get("target"))
+    _seen_final = set()
+    _final = []
+    for e in edges:
+        key = (str(e.get("source") or "").lower(), str(e.get("target") or "").lower(),
+               str(e.get("relation") or e.get("predicate") or ""))
+        if key in _seen_final:
+            continue
+        _seen_final.add(key)
+        _final.append(e)
+    edges = _final
     graph = {"nodes": nodes, "edges": edges}
     p["nodes"], p["edges"] = nodes, edges
     p["queries"] = _graph_queries(nodes, edges, ctx)

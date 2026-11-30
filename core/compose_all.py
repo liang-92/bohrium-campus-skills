@@ -1348,6 +1348,17 @@ def _term_inventory(doc: Dict[str, Any], minimum: int = 0) -> List[Dict[str, Any
         if re.search(rf"(?<![A-Za-z]){re.escape(term)}(?![A-Za-z])", corpus, re.I):
             add(term, zh, "domain glossary")
 
+    # Statistical shorthand used by results sentences; a translator needs the
+    # expansion once, not a guess per occurrence.
+    if re.search(r"\bOR\s*[=:]?\s*\d|odds ratio", corpus, re.I):
+        add("odds ratio", "比值比（OR）", "statistical abbreviation")
+    if re.search(r"\bCI\s*[=:]?\s*[\[(]?\s*[-\d]|confidence interval", corpus, re.I):
+        add("confidence interval", "置信区间（CI）", "statistical abbreviation")
+    if re.search(r"\bn\s*=\s*\d", corpus):
+        add("n=", "样本量 n=", "statistical notation")
+    if re.search(r"\bp\s*[<>=]\s*0?\.\d", corpus):
+        add("p<", "p 值阈值 p<", "statistical notation")
+
     # Full form + abbreviation, e.g. electrochemical impedance spectroscopy (EIS)
     for m in re.finditer(r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s*"
                          r"\(([A-Z]{2,8})\)", corpus):
@@ -4712,6 +4723,28 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     good_edges = [e for e in edges
                   if e.get("source_id") in good_ids and e.get("target_id") in good_ids
                   and edge_ok(e)]
+    # A method measures a metric; it does not "use" it.  The text often says
+    # "EIS was used to measure Rct", which produced both uses and measures
+    # edges for one fact.
+    _seen_rel = set()
+    _deduped = []
+    for e in good_edges:
+        dst = by_id.get(str(e.get("target_id") or ""), {})
+        tl = str(dst.get("label") or "")
+        if str(e.get("relation") or "") == "uses" and (
+                str(dst.get("type") or "").lower() == "metric" or
+                re.search(r"(?:resistance|impedance|potential|current|rate|strength|"
+                          r"hardness|modulus|conductivity|capacity|efficiency|accuracy|"
+                          r"latency)$", tl, re.I)):
+            e["relation"] = "measures"
+        key = (str(by_id.get(str(e.get("source_id") or ""), {}).get("label") or "").lower(),
+               str(by_id.get(str(e.get("target_id") or ""), {}).get("label") or "").lower(),
+               e.get("relation"))
+        if key in _seen_rel:
+            continue
+        _seen_rel.add(key)
+        _deduped.append(e)
+    good_edges = _deduped
     # The graph contract is evidence-first: without anchors the edges are not
     # auditable, and a graph with correct triples still scores D3=0.
     block_by_id = {str(b.get("id") or ""): b for b in blocks}
