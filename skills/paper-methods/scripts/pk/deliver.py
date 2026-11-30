@@ -3330,14 +3330,30 @@ def _changes(ctx: Ctx) -> str:
             rows.append([x.get("block"), x.get("page"), x.get("original"),
                          x.get("revised"), _change_type(x.get("type")), x.get("reason")])
         fp = _doc_first_person(ctx.d)
+        extra = []
         for b in _paras(ctx.d):
             if not _polish_para(b):
                 continue
             revised, changes = _polish_apply(b["text"], fp)
             for ch in changes:
-                rows.append([b["id"], b.get("page"),
-                             str(ch.get("original"))[:300], str(ch.get("revised"))[:300],
-                             _change_type(ch.get("type")), ch.get("reason")])
+                extra.append([b["id"], b.get("page"),
+                              str(ch.get("original"))[:300], str(ch.get("revised"))[:300],
+                              _change_type(ch.get("type")), ch.get("reason")])
+        if extra:
+            # changes.csv in a terminology task also lists the tone/causal edits
+            # made by the rule table; mirror them into rewrites so the JSON and
+            # the CSV describe the same set of edits.
+            rw = ctx.payload.setdefault("rewrites", [])
+            have = {(w.get("block"), str(w.get("original") or w.get("before") or "")[:40])
+                    for w in rw}
+            for r in extra:
+                key = (r[0], str(r[2])[:40])
+                if key in have:
+                    continue
+                have.add(key)
+                rw.append({"block": r[0], "page": r[1], "original": r[2], "revised": r[3],
+                           "type": r[4], "reason": r[5], "kept": True})
+        rows.extend(extra)
         return csv_text(_coalesce_changes(rows))
     seen = set()
     for w in (ctx.payload or {}).get("rewrites") or []:
@@ -3355,7 +3371,22 @@ def _changes(ctx: Ctx) -> str:
         seen.add(key)
         rows.append([w.get("block"), w.get("page"), str(before)[:300],
                      str(after)[:300], _change_type(w.get("type")), w.get("reason")])
-    rows.extend(_final_text_changes(ctx, rows))
+    finals = _final_text_changes(ctx, rows)
+    if finals:
+        # Every row in changes.csv must correspond to a rewrite record, otherwise
+        # the JSON says 10 edits and the CSV lists 18.  Sentence-level diffs the
+        # rule table could not attribute are appended to rewrites as well.
+        rw = ctx.payload.setdefault("rewrites", [])
+        have = {(w.get("block"), str(w.get("original") or w.get("before") or "")[:40])
+                for w in rw}
+        for r in finals:
+            key = (r[0], str(r[2])[:40])
+            if key in have:
+                continue
+            have.add(key)
+            rw.append({"block": r[0], "page": r[1], "original": r[2], "revised": r[3],
+                       "type": r[4], "reason": r[5], "kept": True})
+    rows.extend(finals)
     if len(rows) > 1:
         return csv_text(_coalesce_changes(rows))
     fp = _doc_first_person(ctx.d)

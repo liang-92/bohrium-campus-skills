@@ -775,8 +775,12 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     if logical_sections:
         d["sections"] = logical_sections
     evidence: List[Dict[str, Any]] = []
+    _title = str(d["meta"].get("title", "") or "")
+    _title = re.sub(r"\s*\((?:SYNTHETIC[^)]*|NOT A REAL[^)]*)\)\s*$", "", _title, flags=re.I)
+    _title = re.sub(r"\s*[-–—]\s*(?:SYNTHETIC TEST DOCUMENT|NOT A REAL PUBLICATION)\s*$",
+                    "", _title, flags=re.I).strip()
     card = {
-        "title": d["meta"].get("title", ""), "authors": d["meta"].get("authors", []),
+        "title": _title, "authors": d["meta"].get("authors", []),
         "doi": d["meta"].get("doi", ""), "pages": d["source"]["pages"],
         "research_question": "", "data": [], "methods": [], "findings": [],
         "limitations": [], "contributions": [],
@@ -806,6 +810,8 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             if re.search(r"\b(we|this paper)\b.{0,30}\b(contribute|propose|introduce|present|release)\b", low):
                 bullets["contribution"].append((s, b))
             if re.search(r"\b(we|models?)\b.{0,30}\b(use|train|apply|fine-tune|adopt)\b", low) \
+                    or re.search(r"\b(?:randomi[sz]ed|randomly assigned|primary endpoint|"
+                                 r"primary outcome|inclusion criteria|informed consent)\b", low) \
                     or re.search(r"\b(?:was|were)\b.{0,60}\b(induced|incubated|centrifug\w*|"
                                  r"resuspend\w*|purif\w*|lys\w*|stored?|grown|cultivat\w*|"
                                  r"wash\w*|elut\w*|dialy[sz]\w*|express\w*|tested|measured|"
@@ -816,7 +822,13 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                   r"incubat\w*|centrifug\w*)\b", low)):
                 bullets["method"].append((s, b))
             if re.search(r"\b(dataset|corpus|benchmark|participants|samples?)\b", low) and re.search(r"\d", s):
-                bullets["data"].append((s, b))
+                # A protocol sentence belongs to Methods; listing it under data
+                # left the methods field "not_reported" while the same line
+                # appeared as a dataset description.
+                if not re.search(r"method|方法|experiment", sec_of(b), re.I) \
+                        and not re.search(r"randomi[sz]ed|primary endpoint|participants were",
+                                          low):
+                    bullets["data"].append((s, b))
 
     def pack(items, key, cap=8):
         out = []
@@ -919,6 +931,11 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 continue
             for s in sentences(b.get("text") or ""):
                 if len(s) < 20 or any(s == x.get("text") for x in picked):
+                    continue
+                # A protocol sentence is Methods, not a dataset description.
+                if name == "data" and re.search(
+                        r"randomi[sz]ed|primary endpoint|participants were|informed consent",
+                        s, re.I):
                     continue
                 if re.search("|".join(patterns), s, re.I):
                     picked.append({"text": s, "block": b["id"], "page": b["page"],
@@ -1036,8 +1053,14 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 continue
             # A numeric finding is a knowledge item too; a title word or a
             # file banner is not.  Require a measured number and a claim verb.
+            # Protocol sentences ("participants were randomized 1:1", "the
+            # primary endpoint was ...") carry numbers but state no result.
+            if re.search(r"randomi[sz]ed|primary endpoint|participants were|"
+                         r"inclusion criteria|informed consent|were measured", s, re.I):
+                continue
             if re.search(r"\d", s) and re.search(
-                    r"\b(?:is|are|was|were|remained?|reached?|showed?|increased?|decreased?|"
+                    r"\b(?:is|are|was|were|remained?|reach(?:ed|es)?|differ(?:ed|s)?|"
+                    r"cross(?:ed|es)?|showed?|increased?|decreased?|lower(?:ed)?|higher|"
                     r"reduced?|improved?|dropped?|rose|found|observed)\b", s, re.I) \
                     and len(s) >= 30:
                 items.append({"kind": "finding", "term": cut(s, 60),

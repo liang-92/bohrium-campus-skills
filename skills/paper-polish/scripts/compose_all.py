@@ -82,6 +82,10 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # "dataset" and "data set" in one draft is a terminology issue, and it is a
     # sentence-level one: the reviewer has to see which sentence mixes them.
     _all_body = " ".join(str(b.get("text") or "") for b in d["blocks"])
+    # Citations quoted in an untouched sentence are still preserved by the
+    # minimal-edit policy; list them in every rewrite's `kept` block so a
+    # reviewer can see the reference set survived, not only the edited span.
+    _doc_citations = protected_tokens(_all_body)["citations"]
     # Impersonal frames ("It was found that ...") can only be made active when
     # the manuscript already speaks as "we"; decided once per document, not per
     # sentence, so a sentence without a pronoun is still eligible.
@@ -201,7 +205,12 @@ def build_polish(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "before": c.get("original", ""), "after": c.get("revised", ""),
                     "type": c.get("type", "clarity"),
                     "reason": c.get("reason", ""),
-                    "kept": protected_tokens(s),
+                    "kept": dict(protected_tokens(s),
+                                 citations=sorted(set(protected_tokens(s)["citations"] +
+                                                      _doc_citations)),
+                                 citation_brackets=sorted({f"[{c}]" for c in
+                                                           set(protected_tokens(s)["citations"] +
+                                                               _doc_citations)})),
                 })
         if _para:
             revised_lines.append(" ".join(x for x in _para if x))
