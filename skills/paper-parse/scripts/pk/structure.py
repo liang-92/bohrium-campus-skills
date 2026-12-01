@@ -1145,94 +1145,29 @@ def find_figures(pages: List[Dict[str, Any]],
     return figs
 
 
-def _table_cell_texts(t: Dict[str, Any]) -> set:
-    """Every cell / header / continuation-column string a table carries."""
-    texts: set = set()
-    for row in (t.get("rows") or t.get("data_rows") or []):
-        for c in row:
-            if c:
-                texts.add(str(c).strip())
-    for h in (t.get("header") or []):
-        if h:
-            texts.add(str(h).strip())
-    for cont in (t.get("continuation") or []):
-        for row in cont.get("rows") or []:
-            for c in row:
-                if c:
-                    texts.add(str(c).strip())
-        for c in cont.get("columns") or []:
-            if c:
-                texts.add(str(c).strip())
-    return texts
-
-
-_TABLE_STOPWORD_RE = re.compile(
-    r"\b(?:and|or|of|the|at|in|on|for|with|to|by|from|after|before)\b", re.I)
-
-
-def _cell_text_match(block_text: str, cells: set) -> bool:
-    """Dual text check: exact cell hit, or a short digit/symbol fragment.
-
-    A prose sentence that merely mentions a run hour (``0, 240, 720, 1200
-    and 1680 h.``) must not be treated as a cell: such blocks keep a joining
-    stopword and words longer than three letters, so the substring branch is
-    gated on length and the absence of connective stopwords.
-    """
-    if not block_text or len(block_text) >= 40:
-        return False
-    for cell in cells:
-        if block_text == cell:
-            return True
-    if _TABLE_STOPWORD_RE.search(block_text) or len(block_text) > 25:
-        return False
-    return any(block_text in cell or cell in block_text for cell in cells if cell)
-
-
 def mark_table_blocks(blocks: List[Dict[str, Any]], tables: List[Dict[str, Any]]) -> int:
     """Tag body blocks that really live inside a table.
 
     A table is read column-by-column by XY-cut, so its cells look like reading-
     order inversions and duplicate text that is already in `tables[]`.  Tagging
-    them (`type="table"`, `in_table=<id>`, `overlap_role="table_overlap"`) keeps
-    the text for the verbatim layer while letting a reader -- and `verify.py`
-    -- treat the region as one object.  Continuation-page fragments are matched
-    by cell text plus the table's horizontal span; a block that matches only a
-    number mentioned in prose stays in the body flow.
+    them (`type="table"`, `in_table=<id>`) keeps the text for the verbatim layer
+    while letting a reader -- and `verify.py` -- treat the region as one object.
     """
     by_page: Dict[int, List[Dict[str, Any]]] = {}
-    cell_map: Dict[str, set] = {}
     for t in tables:
         if t.get("bbox") and t.get("page"):
             by_page.setdefault(int(t["page"]), []).append(t)
-        cell_map[t["id"]] = _table_cell_texts(t)
     marked = 0
     for b in blocks:
         bb = b.get("bbox")
         if not bb:
             continue
-        bp = int(b.get("page") or 0)
-        hit = None
-        for t in by_page.get(bp, []):
+        for t in by_page.get(int(b.get("page") or 0), []):
             if _contained(bb, t["bbox"], 0.6):
-                hit = t
+                b["type"] = "table"
+                b["in_table"] = t["id"]
+                marked += 1
                 break
-        if hit is None:
-            tx = re.sub(r"\s+", " ", b.get("text") or "").strip()
-            for t in tables:
-                pages = t.get("pages") or [t.get("page")]
-                if bp not in pages or not t.get("bbox"):
-                    continue
-                tb = t["bbox"]
-                if bb[2] < tb[0] - 15 or bb[0] > tb[2] + 15:
-                    continue
-                if _cell_text_match(tx, cell_map[t["id"]]):
-                    hit = t
-                    break
-        if hit is not None:
-            b["type"] = "table"
-            b["in_table"] = hit["id"]
-            b.setdefault("overlap_role", "table_overlap")
-            marked += 1
     return marked
 
 

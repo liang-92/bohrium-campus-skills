@@ -125,45 +125,6 @@ def _apply_fill(payload: Dict[str, Any], fill: Dict[str, Any]) -> Dict[str, Any]
     return {"applied": applied, "segments": len(segs_all), "untranslated": left}
 
 
-# Acronyms the translation must expand at first occurrence: Chinese full form
-# plus the English full form that backs the acronym.
-_ABBREV_EXPAND = {
-    "CKD": ("慢性肾脏病", "chronic kidney disease"),
-    "eGFR": ("估算肾小球滤过率", "estimated glomerular filtration rate"),
-    "BP": ("血压", "blood pressure"),
-    "HR": ("风险比", "hazard ratio"),
-}
-
-
-def _expand_abbreviations(payload: Dict[str, Any]) -> int:
-    """Inline-expand kept acronyms at their first translated occurrence.
-
-    Rendering: ``ABBR（中文全称，English full form）``.  A segment whose Chinese
-    text already carries the full form is left alone; later occurrences keep
-    the acronym only.  Numbers, units and statistical symbols are untouched.
-    """
-    expanded = 0
-    seen: set = set()
-    for s in payload.get("segments") or []:
-        zh = str(s.get("translation") or "")
-        if not zh.strip():
-            continue
-        for abbr, (zh_full, en_full) in _ABBREV_EXPAND.items():
-            if abbr in seen:
-                continue
-            if not re.search(r"(?<![A-Za-z])" + re.escape(abbr) + r"(?![A-Za-z])", zh):
-                continue
-            if zh_full in zh:
-                seen.add(abbr)
-                continue
-            zh = re.sub(r"(?<![A-Za-z])" + re.escape(abbr) + r"(?![A-Za-z])",
-                        f"{abbr}（{zh_full}，{en_full}）", zh, count=1)
-            seen.add(abbr)
-            expanded += 1
-        s["translation"] = zh
-    return expanded
-
-
 def gate_status(res: Dict[str, Any], status: str, doc: Dict[str, Any],
                 case: Dict[str, Any]) -> tuple:
     """Should this result still be allowed to call itself `complete`?
@@ -365,11 +326,6 @@ def main(argv: List[str] | None = None) -> int:
             if status == "partial" and args.profile == "polish":
                 if (payload or {}).get("revised_text") and (payload or {}).get("rewrites"):
                     status = "complete"
-
-    if payload:
-        _expanded = _expand_abbreviations(payload)
-        if _expanded:
-            say(f"abbreviation expansion: {_expanded} acronym(s) expanded at first occurrence")
 
     case_id = _case_id(doc.get("case") or {}, doc, os.path.basename(os.path.abspath(args.input)))
     stage = pk_contract.stage(doc.get("case") or {})

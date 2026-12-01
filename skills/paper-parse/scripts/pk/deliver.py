@@ -128,39 +128,12 @@ def _sections(ctx: Ctx) -> str:
 
 def _body(ctx: Ctx) -> str:
     d = ctx.d
-    if ((ctx.payload or {}).get("content") or {}).get("body_withheld"):
-        return ("# 正文未回填\n\n"
-                "文字层为空：OCR 转录保存在 `content.ocr_blocks`，未作为逐字正文交付；"
-                "需对照原件校对后再引用。\n")
     lines = []
     printed = _printed_map(ctx)
     blocks = _body_blocks(ctx)
     appendix_at = _appendix_index(ctx)
-    # A table cell that leaked into a body sentence is still a table cell.
-    # Scientific-notation values are the reliable marker here: they occur in
-    # the impedance table and in the prose copy of that table, so drop the
-    # sentence that repeats the cell instead of presenting it as article text.
-    _tbl_nums = set()
-    for _t in (d.get("tables") or []):
-        for _row in (_t.get("rows") or []):
-            for _cell in (_row if isinstance(_row, list) else list(_row.values())):
-                for _m in re.finditer(r"\d+(?:\.\d+)?[eE][+-]?\d+",
-                                      str(_cell or "")):
-                    _tbl_nums.add(_m.group(0).lower())
-    def _scrub(text: str) -> str:
-        if not _tbl_nums:
-            return text
-        keep = []
-        for _s in re.split(r"(?<=[.!?。！？])\s+", text):
-            if any(_n in _s.lower() for _n in _tbl_nums):
-                continue
-            keep.append(_s)
-        return " ".join(keep).strip()
     for i, b in enumerate(blocks):
         if appendix_at is not None and i >= appendix_at:
-            continue
-        text = _scrub(str(b.get("text") or ""))
-        if not text and b.get("type") != "heading":
             continue
         pp = printed.get(int(b.get("page") or 0), "")
         col = b.get("column_label") or ""
@@ -168,9 +141,9 @@ def _body(ctx: Ctx) -> str:
             else (f"[page={b.get('page')}, printed_page={pp}]" if pp
                   else (f"[page={b.get('page')}, col={col}]" if col else f"[page={b.get('page')}]"))
         if b.get("type") == "heading":
-            lines.append(f"\n{'#' * min(4, b.get('level') or 1)} {text}  {prefix} block={b['id']}")
+            lines.append(f"\n{'#' * min(4, b.get('level') or 1)} {b['text']}  {prefix} block={b['id']}")
         else:
-            lines.append(f"{prefix} block={b['id']}  {text}")
+            lines.append(f"{prefix} block={b['id']}  {b['text']}")
     return "\n\n".join(lines) + "\n"
 
 
@@ -183,10 +156,6 @@ def _appendix_index(ctx: Ctx) -> int | None:
 
 
 def _body_blocks(ctx: Ctx) -> List[Dict[str, Any]]:
-    # OCR-only scans keep a structural copy under content.blocks for the
-    # contract, but body.md must not present OCR text as verbatim article prose.
-    if ((ctx.payload or {}).get("content") or {}).get("body_withheld"):
-        return []
     # Prefer the reordered blocks written into the payload (parse fixes
     # section order there); fall back to the raw document for other profiles.
     pblocks = ((ctx.payload or {}).get("content") or {}).get("blocks") or []
@@ -1425,6 +1394,7 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
            (r"\bdominat\w*\b", "dominates")]
 
     for b in [x for x in ctx.d.get("blocks", []) if x.get("type") == "body"]:
+        last_subj = ""
         for sent in _sentences_of(b):
             hs = hits(sent)
             # Explicit contrast: "A, rather than B, dominates ..." is not a
@@ -1454,9 +1424,17 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
                     sub_e = before[-1][2] if before else None
                     obj_e = after[0][2] if after else None
                     if not sub_e:
+                        # "A parallel check was conducted against ISO 9227" has
+                        # no subject noun the extractor knows; the check refers
+                        # back to the method named in the previous sentence, so
+                        # use that method rather than dropping the standard.
+                        if obj_e and last_subj and pred in {"follows", "uses"} \
+                                and obj_e.get("type") == "Method":
+                            add(last_subj, pred, obj_e["surface"], "", b, sent)
                         continue
                     if sub_e.get("type") == "Value":
                         continue
+                    last_subj = sub_e.get("surface") or last_subj
                     if not obj_e:
                         # A measurement directly after the cue is a valid object;
                         # a bare unit or clause fragment is not.

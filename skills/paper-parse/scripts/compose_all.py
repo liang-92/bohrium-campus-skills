@@ -46,10 +46,6 @@ def add_evidence(store: List[Dict[str, Any]], item: Dict[str, Any], cap: int = 8
     key = (item.get("block"), item.get("why"))
     if any((e.get("block"), e.get("why")) == key for e in store):
         return
-    # A stable id makes evidence citable by result.json readers; the previous
-    # list left every id null and only the anchor was usable.
-    if not item.get("id"):
-        item["id"] = f"ev{len(store) + 1:03d}"
     store.append(item)
 def _clean_pdf_block(text: str) -> str:
     """Join wrapped PDF lines, removing a hyphen only inside the same block."""
@@ -572,10 +568,6 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                              _end if _end is not None else _y + 140))
 
     def _is_table_fragment(b):
-        # A block the parser already filed under a table (continuation cell or
-        # caption-near fragment) is not prose; keep it out of the body stream.
-        if b.get("in_table") or b.get("overlap_role"):
-            return True
         _pg = int(b.get("page") or 0)
         _bb = b.get("bbox") or [0, 0, 0, 0]
         _cx, _cy = (_bb[0] + _bb[2]) / 2.0, (_bb[1] + _bb[3]) / 2.0
@@ -900,14 +892,7 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         payload["content"]["ocr_note"] = (
             "文字层为空：以上 ocr_blocks 是 OCR 转录，未计入正文，字符级需对照原件校对；"
             "如需正文级引用，请安装高质量 OCR 引擎或人工转录")
-        # The contract's `content.blocks` is a structural inventory, not a
-        # verbatim claim.  Publish the OCR blocks there with an explicit
-        # `text_source=ocr` marker so the section tree and block count are
-        # inspectable, while body.md stays withheld (see deliver._body_blocks).
-        payload["content"]["blocks"] = [
-            dict(_b, text_source="ocr", verbatim=False)
-            for _b in payload["content"]["ocr_blocks"]]
-        payload["document"]["block_count"] = len(payload["content"]["blocks"])
+        payload["document"]["block_count"] = 0
     status = "complete" if d["blocks"] and d["quality"]["chars_per_page"] > 200 else "partial"
     if ocr_only:
         # No text layer means the body itself was not parsed, but a successful

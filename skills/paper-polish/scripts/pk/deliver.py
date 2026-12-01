@@ -1394,6 +1394,7 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
            (r"\bdominat\w*\b", "dominates")]
 
     for b in [x for x in ctx.d.get("blocks", []) if x.get("type") == "body"]:
+        last_subj = ""
         for sent in _sentences_of(b):
             hs = hits(sent)
             # Explicit contrast: "A, rather than B, dominates ..." is not a
@@ -1423,9 +1424,17 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
                     sub_e = before[-1][2] if before else None
                     obj_e = after[0][2] if after else None
                     if not sub_e:
+                        # "A parallel check was conducted against ISO 9227" has
+                        # no subject noun the extractor knows; the check refers
+                        # back to the method named in the previous sentence, so
+                        # use that method rather than dropping the standard.
+                        if obj_e and last_subj and pred in {"follows", "uses"} \
+                                and obj_e.get("type") == "Method":
+                            add(last_subj, pred, obj_e["surface"], "", b, sent)
                         continue
                     if sub_e.get("type") == "Value":
                         continue
+                    last_subj = sub_e.get("surface") or last_subj
                     if not obj_e:
                         # A measurement directly after the cue is a valid object;
                         # a bare unit or clause fragment is not.
@@ -3415,10 +3424,7 @@ def _changes(ctx: Ctx) -> str:
                        "type": r[4], "reason": r[5], "kept": True})
     rows.extend(finals)
     if len(rows) > 1:
-        # Keep one CSV row per rewrite record.  Coalescing adjacent spans made
-        # `rewrites` (12) and changes.csv (11) disagree, which reads as a lost
-        # edit even when the text is correct.
-        return csv_text(rows)
+        return csv_text(_coalesce_changes(rows))
     fp = _doc_first_person(ctx.d)
     for b in _paras(ctx.d):
         if not _polish_para(b):
@@ -3433,7 +3439,7 @@ def _changes(ctx: Ctx) -> str:
             seen.add(key)
             rows.append([b["id"], b["page"], ch["original"], ch["revised"],
                          _change_type(ch["type"]), ch["reason"]])
-    return csv_text(rows)
+    return csv_text(_coalesce_changes(rows))
 
 
 def _tone_map(ctx: Ctx) -> str:

@@ -1394,6 +1394,7 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
            (r"\bdominat\w*\b", "dominates")]
 
     for b in [x for x in ctx.d.get("blocks", []) if x.get("type") == "body"]:
+        last_subj = ""
         for sent in _sentences_of(b):
             hs = hits(sent)
             # Explicit contrast: "A, rather than B, dominates ..." is not a
@@ -1423,9 +1424,17 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
                     sub_e = before[-1][2] if before else None
                     obj_e = after[0][2] if after else None
                     if not sub_e:
+                        # "A parallel check was conducted against ISO 9227" has
+                        # no subject noun the extractor knows; the check refers
+                        # back to the method named in the previous sentence, so
+                        # use that method rather than dropping the standard.
+                        if obj_e and last_subj and pred in {"follows", "uses"} \
+                                and obj_e.get("type") == "Method":
+                            add(last_subj, pred, obj_e["surface"], "", b, sent)
                         continue
                     if sub_e.get("type") == "Value":
                         continue
+                    last_subj = sub_e.get("surface") or last_subj
                     if not obj_e:
                         # A measurement directly after the cue is a valid object;
                         # a bare unit or clause fragment is not.
@@ -5632,33 +5641,6 @@ def _step_condition(st: Dict[str, Any]) -> str:
     return "；".join(dict.fromkeys(cond)) or "按记录执行"
 
 
-_GROUP_ALLOWED = {"配方组", "电解液组", "设备", "未分组", "涂层组", "电化学组"}
-_GROUP_BAD_RE = re.compile(r"合成|评测|测试|文献|声明|免责|synthetic|evaluation|test case", re.I)
-
-
-def _sanitize_group(raw: str, ctx: Ctx | None = None) -> str:
-    """Restrict the materials `group` column to a small whitelist.
-
-    A disclaimer sentence ("本用例材料由评测方合成…") or a section title
-    longer than 12 chars is not a grouping key: it is collapsed to
-    `未分组` and recorded in payload.missing as `missing_group` instead of
-    leaking prose into the table.
-    """
-    g = str(raw or "").strip()
-    if not g:
-        return "未分组"
-    if g in _GROUP_ALLOWED:
-        return g
-    if len(g) > 12 or _GROUP_BAD_RE.search(g) or re.search(r"[，。；;,]", g):
-        if ctx is not None and isinstance(ctx.payload, dict):
-            miss = ctx.payload.setdefault("missing", [])
-            tag = f"missing_group: 材料分组标签“{g[:24]}”不在白名单内，已归为未分组"
-            if tag not in miss:
-                miss.append(tag)
-        return "未分组"
-    return g
-
-
 def _paper_materials_csv(ctx: Ctx) -> str:
     """Materials and instruments named in the manuscript's methods section.
 
@@ -5752,7 +5734,7 @@ def _paper_materials_csv(ctx: Ctx) -> str:
                     if qm and not re.search(r"\d", spec) and \
                             abs(qm.start() - sent.lower().find(name.lower()[:8])) <= 30:
                         qty = f"{qm.group(1)} {qm.group(2)}"
-                    row = [name, spec, qty, str(b.get("id") or ""), _sanitize_group(group, ctx)]
+                    row = [name, spec, qty, str(b.get("id") or ""), group]
                     if row not in rows:
                         rows.append(row)
     if len(rows) <= 1:
@@ -5808,7 +5790,7 @@ def _materials_csv(ctx: Ctx) -> str:
                 if (name, qty) in seen:
                     continue
                 seen.add((name, qty))
-                rows.append([name, unit or "—", qty, txt[:120], _sanitize_group(group, ctx)])
+                rows.append([name, unit or "—", qty, txt[:120], group or "未分组"])
             # One clause can name two materials: "称取 A，按 0.5 g/L 投加到
             # 200 mg/L B 溶液".  Both belong in the table, with their own units.
             m = re.search(r"称取\s*([^，,]{1,20})[，,]\s*按\s*"
@@ -5823,7 +5805,7 @@ def _materials_csv(ctx: Ctx) -> str:
                         seen.add((nm, qt))
                         u = re.search(r"(g/L|mg/L|µg/L|ug/L|wt%|vol%|mol/L|mmol/L)", qt)
                         rows.append([nm, u.group(1) if u else "—", qt, txt[:120],
-                                     _sanitize_group(group, ctx)])
+                                     group or "未分组"])
             if re.search(r"球磨罐", txt):
                 m = re.search(r"(ZrO2|[A-Za-z0-9]+)\s*([0-9.]+\s*(?:mL|L))", txt)
                 spec = m.group(2) if m else ""

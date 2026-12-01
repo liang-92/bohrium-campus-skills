@@ -1288,7 +1288,7 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # they do not count towards the relation density that decides `complete`.
     n_prose_edges = len([e for e in good_edges if e.get("origin") != "table"])
     _short = len(str(doc.get("verbatim_text") or "")) < 1500
-    enough = special or (not table_only and n_nodes >= 12 and n_prose_edges >= 5) or \
+    enough = special or (not table_only and n_nodes >= 12 and n_prose_edges >= 8) or \
         (_short and n_nodes >= 5 and n_prose_edges >= 3)
     status = "complete" if enough else "partial"
     notes = ["relations come from cue verbs and sentence-level co-mention, "

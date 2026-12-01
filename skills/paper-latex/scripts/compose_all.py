@@ -849,34 +849,6 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
                 f"{fname}:tabular",
                 "某行多出的 & 触发 Extra alignment tab，编译中断且不生成 PDF",
                 f"列定义补 {widest - ncols} 个 c 列；所有数值原样保留")
-    # 7c) A short row is legal in LaTeX but silently shifts the remaining cells
-    # left.  Pad it to the declared column count so header and data rows line up.
-    for begin, spec, block in list(_tabular_blocks(src)):
-        flat = re.sub(r"\{[^{}]*\}", "", spec)
-        ncols = len(re.findall(r"[lcrpmbX]", flat))
-        _lines = block.splitlines()
-        _changed = False
-        for _i, _ln in enumerate(_lines):
-            if "&" not in _ln or re.match(r"\s*%", _ln) or "\\multicolumn" in _ln:
-                continue
-            if not _ln.rstrip().endswith("\\\\"):
-                continue
-            _cells = _ln.count("&") + 1
-            if _cells < ncols:
-                _pos = _ln.rfind("\\\\")
-                _body = _ln[:_pos].rstrip()
-                # Drop a stray `& \` empty-cell fragment before padding; the
-                # original short row often carries one, and keeping it produces
-                # `& \ \\` (a one-backslash control symbol) at the row end.
-                _body = re.sub(r"(?:\s*&\s*\\)+\s*$", "", _body)
-                _lines[_i] = _body + " & " * (ncols - (_body.count("&") + 1)) + " \\\\"
-                _changed = True
-        if _changed:
-            _new = "\n".join(_lines)
-            src = src.replace(block, _new, 1)
-            fix(f"表格短行（少于 {ncols} 列）", f"{fname}:tabular",
-                "短行会让后续单元格左移，表头与数据列错位",
-                "在行尾补空单元格至声明列数；已填内容不变")
 
     # 7. wide tables (the column spec has nested braces, so match them by hand)
     for begin, spec, block in _tabular_blocks(src):

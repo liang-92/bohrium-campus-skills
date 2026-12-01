@@ -285,17 +285,6 @@ def main(argv: List[str] | None = None) -> int:
             json.dump(doc, fh, ensure_ascii=False, indent=1)
         with open(os.path.join(args.out, "doc.md"), "w", encoding="utf-8") as fh:
             fh.write(pk_doc.to_markdown(doc, max_blocks=args.max_blocks))
-        # The composer gate sees only its seed graph; the delivered graph also
-        # merges the typed entity/relation pass.  A short paper with five
-        # typed nodes and five relations is complete even if the seed pass
-        # found only one edge.
-        if args.profile == "kg" and status != "complete":
-            _ctx = pk_deliver.Ctx(doc=doc, payload=payload)
-            _ents = pk_deliver._kg_entities(_ctx)
-            _rels = pk_deliver._kg_relations(_ctx, _ents)
-            if len(_ents) >= 5 and len(_rels) >= 5:
-                status = "complete"
-                say(f"kg completeness: final graph {len(_ents)} nodes / {len(_rels)} edges")
     except Exception as exc:
         status = "partial"
         notes.append(f"composer failed: {type(exc).__name__}: {exc}")
