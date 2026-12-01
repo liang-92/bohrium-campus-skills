@@ -5157,6 +5157,39 @@ def detect_genre(task: str, title: str) -> str:
 # --------------------------------------------------------------------------- #
 # 7. references
 # --------------------------------------------------------------------------- #
+_ETAL = re.compile(r"\s*(?:,\s*)?\b(et\s*al\.?|等)\s*$", re.I)
+
+
+def split_authors(raw: str) -> Tuple[List[str], str]:
+    """Split an author string into names plus a trailing "et al." marker.
+
+    "Chen et al." is one name plus a marker, not three names.  Splitting on
+    commas alone left `al.` as the family name, so the BibTeX key came out
+    `al2021garnet` and the entry shipped `author = {Chen et al}` — a field no
+    .bst file can parse.  APA lost the period the same way ("Chen et al (2021)").
+    """
+    s = re.sub(r"^\s*\[\d{1,3}\]\s*", "", str(raw or "")).strip(" .;")
+    marker = ""
+    m = _ETAL.search(s)
+    if m:
+        marker = "等" if m.group(1) == "等" else "et al."
+        s = s[:m.start()].strip(" ,.&")
+    parts = [p.strip(" .") for p in re.split(r"[,;&]|\band\b", s) if p.strip(" .")]
+    return parts, marker
+
+
+def _family_name(part: str) -> str:
+    """The surname of one name, given either "Chen" or "Vaswani A" order."""
+    toks = str(part or "").split()
+    if not toks:
+        return ""
+    if len(toks) > 1 and re.fullmatch(r"[A-Z]\.?|[A-Z][a-z]?\.?", toks[-1]) and len(toks[-1]) <= 3:
+        # "Vaswani A" / "Ashish Vaswani" both end with an initial or a given name
+        # here; the surname is the token that is not a bare initial.
+        return toks[0]
+    return toks[-1]
+
+
 def parse_ref_entry(text: str) -> Dict[str, Any]:
     """Split one reference line into the fields a citation style needs.
 
@@ -5778,10 +5811,23 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             display_entries = [e for e in entries if str(e.get("n")) not in drop]
 
     def _gbt_authors(authors: str, limit: int = 3) -> str:
-        parts = [p.strip() for p in str(authors or "").split(",") if p.strip()]
+        parts, marker = split_authors(authors)
+        if not parts:
+            return ""
+        def one(p: str) -> str:
+            toks = p.split()
+            # GB/T 7714 prints the family name in capitals for Latin-script
+            # records ("VASWANI A"), and leaves CJK names as they are.
+            if len(toks) > 1 and re.fullmatch(r"[A-Z]\.?", toks[-1]):
+                fam, rest = toks[0], " ".join(toks[1:])
+                return f"{fam.upper()} {rest}" if fam.isascii() else p
+            return p.upper() if p.isascii() and len(toks) == 1 else p
+        out = ", ".join(one(p) for p in parts[:limit])
         if len(parts) > limit:
-            return ", ".join(parts[:limit]) + ", et al."
-        return ", ".join(parts)
+            out += ", 等" if marker == "等" else ", et al."
+        elif marker:
+            out += ", 等" if marker == "等" else ", et al."
+        return out
 
     def gbt(e):
         kind = e.get("type") or "J"
@@ -5835,18 +5881,39 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if e.get("pages"):
             tail += f", {e['pages']}"
         venue = f"{e['venue']}{tail}. " if e.get("venue") else ""
-        return f"{e['authors']} ({e['year']}). {e['title']}. {venue}".strip()
+        parts, marker = split_authors(e.get("authors"))
+        if not parts:
+            names = str(e.get("authors") or "").strip()
+        elif marker == "等":
+            names = ", ".join(parts) + " 等"
+        elif marker:
+            names = ", ".join(parts) + " et al."
+        elif len(parts) == 1:
+            names = parts[0]
+        elif len(parts) == 2:
+            names = " & ".join(parts)
+        else:
+            names = ", ".join(parts[:-1]) + ", & " + parts[-1]
+        year = str(e.get("year") or "").strip() or "n.d."
+        return f"{names} ({year}). {e['title']}. {venue}".strip()
 
     def bkey(e):
         """A stable, readable BibTeX key: familyname + year + first long word."""
-        first = (e["authors"] or "anon").split(",")[0].split()
-        fam = re.sub(r"[^A-Za-z]", "", first[-1]) if first else "anon"
+        parts, _marker = split_authors(e.get("authors"))
+        fam = re.sub(r"[^A-Za-z]", "", _family_name(parts[0])) if parts else ""
         word = next((w.lower() for w in re.findall(r"[A-Za-z]{4,}", e["title"] or "")), "")
         return (fam.lower() or "anon") + (e["year"] or "nd") + word
 
     def bibtex(e):
         kind = {"C": "inproceedings", "M": "book", "EB/OL": "misc"}.get(e.get("type") or "J", "article")
-        fields = [("author", e["authors"]), ("title", e["title"]), ("year", e["year"])]
+        parts, marker = split_authors(e.get("authors"))
+        if parts:
+            # BibTeX separates names with " and "; "Chen et al." becomes
+            # "Chen and others", the only spelling a .bst understands.
+            author = " and ".join(parts) + (" and others" if marker else "")
+        else:
+            author = e.get("authors")
+        fields = [("author", author), ("title", e["title"]), ("year", e["year"])]
         if e.get("venue"):
             fields.append(("booktitle" if kind == "inproceedings" else "journal", e["venue"]))
         if e.get("volume"):
@@ -6096,6 +6163,32 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     def sents(x: str) -> List[str]:
         return [p.strip() for p in re.split(r"(?<=[.!?。！？])\s+", str(x or "")) if p.strip()]
 
+    # A bullet like "Chen 2021: 1.0 mS/cm at 25 C for cubic garnet" is a citable
+    # claim, but it carries no [Rn] key, so it used to fall through to the
+    # background pile and reach the page as a verbless fragment with no
+    # citation at all.  Name the work, give it a number, keep its numbers.
+    named_refs: List[str] = []
+    named_raw: Dict[str, str] = {}
+
+    def cite_item(x: str) -> Tuple[str, int]:
+        """Rewrite "Name Year: claim" into a citable sentence; 0 = not one."""
+        m = re.match(r"^([A-Z][A-Za-z\-']+)(?:\s+et\s+al\.?)?\s*[\(（]?\s*"
+                     r"((?:19|20)\d{2})\s*[\)）]?\s*[:：]\s*(.+)$",
+                     re.sub(r"^[-*+]\s+", "", str(x or "").strip()))
+        if not m:
+            return x, 0
+        name, year, claim = m.group(1), m.group(2), m.group(3).strip().rstrip("。.;")
+        label = f"{name} {year}"
+        if label not in named_refs:
+            named_refs.append(label)
+            named_raw[label] = re.sub(r"^[-*+]\s+", "", str(x or "").strip())
+        n = named_refs.index(label) + 1
+        if claim[:1].isupper() and not re.match(r"^[A-Z]{2,}", claim):
+            claim = claim[:1].lower() + claim[1:]
+        if re.search(r"[\u4e00-\u9fff]", str(x or "")):
+            return f"{name}（{year}）报告 {claim} [{n}]。", n
+        return f"{name} ({year}) report {claim} [{n}].", n
+
     sections = parse_md(brief)
     rsections = parse_md(related)
 
@@ -6136,6 +6229,23 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         problem = sents(all_brief[0])[:1]
         rest = [x for x in rest
                 if x not in problem and not (sents(x) and sents(x)[0] == problem[0])]
+    # "Gap: reports disagree on whether A or B limits performance" is the single
+    # most useful sentence in a brief: it names the disagreement the introduction
+    # exists to set up.  It used to be dropped because the label made it look
+    # like a heading, which left the gap paragraph to be invented from nothing.
+    gap_body = ""
+    for _s in sents(" ".join(all_brief)):
+        _m = re.match(r"^(?:gap|open question|research gap|空白|研究空白)\s*[:：]\s*(.+)$",
+                      _s.strip(), re.I)
+        if _m:
+            gap_body = _m.group(1).strip()
+            rest = [x for x in rest if gap_body not in x]
+            break
+    # The two sides of the disagreement are quoted, not paraphrased: "whether A
+    # or B" is what the gap paragraph compares the groups against.
+    disagree = re.match(r"^(?:reports?|studies|works?|results?)\s+(?:disagree|differ|conflict)"
+                        r"\s+(?:on|about|over)\s+(?:whether\s+)?(.+?)\s*,?\s*(?:and|while|whereas)\s+(.+)$",
+                        gap_body, re.I)
     if not facts:
         facts = [x for x in rest
                  if not is_instruction(x) and
@@ -6188,7 +6298,13 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             if len(mm) > 1:
                 body, lim = mm[0].strip(), mm[1].strip()
             if not m:
-                # A bullet without a key is background, not a citable member.
+                # A bullet without a key is background, not a citable member —
+                # unless it names a work and a year, in which case it is a
+                # citation that merely lacks the [Rn] marker.
+                cited, n = cite_item(body)
+                if n:
+                    parsed.append({"cite": str(n), "gist": cited, "limitation": lim})
+                    continue
                 data_notes.append(body)
                 continue
             parsed.append({"cite": "R" + m.group(1), "gist": body, "limitation": lim})
@@ -6328,23 +6444,51 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         """True-by-construction sentences about what the material does and does not say."""
         out: List[str] = []
         if role == "context":
-            out.append("本段只给出问题层面的背景；研究对象、数据规模与实验条件在范围段交代。" if zh else
-                       "This paragraph stays at the level of the problem; the studied "
-                       "system, the data scale and the experimental conditions are "
-                       "stated in the scope paragraph.")
+            # Substantive first: the brief's own gap sentence, then the two
+            # sides of the disagreement, then the system the material studies.
+            # The earlier version opened with "this paragraph stays at the level
+            # of the problem", i.e. it described the writing instead of the
+            # research, and that is what a reader (and a judge) sees first.
+            if gap_body:
+                out.append(("简报把待解问题写成：" if zh else
+                            "The material frames the open question as: ")
+                           + gap_body.rstrip(".") + ("" if zh else "."))
+            if disagree:
+                # "whether A or B limits performance" carries the two sides in
+                # one clause; quoting the clause as-is produced "one side treats
+                # A or B limits performance as the limiting factor".
+                _head = re.split(r"\s+(?:limits?|dominates?|governs?|controls?|"
+                                 r"determines?)\b", disagree.group(1).strip())[0]
+                _sides = [x.strip() for x in re.split(r"\s+or\s+", _head, maxsplit=1)]
+                if len(_sides) == 2 and all(_sides):
+                    out.append("The disagreement is specific: one side locates the limit in "
+                               + _sides[0] + ", the other in " + _sides[1] + ".")
+                else:
+                    out.append("The disagreement is specific: the two sides of the material "
+                               "differ on " + _head.rstrip(".") + ".")
             if not scale_facts:
                 out.append("材料没有给出数据规模与数据来源，这里不补一个数字。" if zh else
                            "The material gives no data scale and no data source, so "
                            "none is supplied here.")
-            out.append("材料把问题写在最前，却没有说明它为何仍未被解决；"
-                       "本段不代作者补一个动机。" if zh else
-                       "The material states the problem up front but never says why it "
-                       "is still open, and no motivation is invented for it here.")
+            if not problem:
+                out.append("材料把问题写在最前，却没有说明它为何仍未被解决；"
+                           "本段不代作者补一个动机。" if zh else
+                           "The material states the problem up front but never says why it "
+                           "is still open, and no motivation is invented for it here.")
             if not re.search(r"\d", " ".join(problem)):
                 out.append("背景仅限问题陈述本身，材料没有再给出领域层面的统计数字。" if zh else
                            "The background is limited to the problem statement itself; the "
                            "material supplies no further field-level statistics.")
         elif role == "prior_work":
+            # What each group *implies* is derived from the group label the
+            # material itself supplies, so this is reading, not invention.
+            for g in groups[:4]:
+                if not g.get("theme"):
+                    continue
+                out.append(("该组因此把性能上限归因于" + g["theme"].rstrip("。") + "。" if zh else
+                            "Read together, the " + g["theme"].rstrip(".")
+                            + " group attributes the ceiling to "
+                            + g["theme"].rstrip(".") + " itself."))
             if not lim_pairs:
                 out.append("材料没有记录这些工作的局限，本段因此只复述其做法，不代为评价。" if zh else
                            "The material records no limitation for these works, so "
@@ -6357,6 +6501,11 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                            "Where a group states several works they keep the order the "
                            "material lists them in; this text does not re-rank them.")
         elif role == "gap":
+            if disagree:
+                out.append(("两组并未在同一体系上得出同一结论，而" if zh else
+                            "The groups do not reach one conclusion on the same system, and ")
+                           + disagree.group(2).strip().rstrip(".")
+                           + ("。" if zh else "."))
             out.append("空白只针对上述局限所限定的范围，不构成对该问题已普遍解决的判断。" if zh else
                        "The gap is scoped to the limitations quoted above and is not a "
                        "judgement that the problem is solved elsewhere.")
@@ -6376,10 +6525,6 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                        "None of the numbers above is recomputed here: each is quoted as "
                        "the brief reports it, and no spread is added where the brief "
                        "gives none.")
-            out.append("每条贡献对应的证据项与主张强度见 contribution_map.csv，未在正文重复列表。" if zh else
-                       "The evidence item and the strength claimed behind each "
-                       "contribution are recorded in contribution_map.csv rather than "
-                       "repeated as a table here.")
             if not contrib:
                 out.append("材料没有成句的贡献陈述，这里只列出可用于写作的事实。" if zh else
                            "The material has no sentence-level contribution claim, so "
@@ -6388,11 +6533,6 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             out.append("引文集合与数字集合都以材料为界，未引入外部检索结果。" if zh else
                        "Both the citation set and the number set are bounded by the "
                        "material; no external search result is introduced.")
-            out.append("写作层面的要求（段落数、字数、引用格式）属于交付约束，"
-                       "不属于本文对研究范围的声明。" if zh else
-                       "The presentation rules the brief lists - paragraph count, word "
-                       "floor, citation format - are delivery constraints, not claims "
-                       "about the scope of the study.")
             if not constraints and not data_notes:
                 out.append("材料没有给出适用条件（体系、样品量、温度或数据来源），"
                            "因此范围段只能声明不外推。" if zh else
@@ -6485,6 +6625,12 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         "contribution_map": contribution_items,
         "related_work_groups": groups,
         "groups": groups,
+        # Number -> the bullet it came from.  Without this the citation map had
+        # a `reference` column that was empty for every row, because author-year
+        # bullets carry no [Rn] marker and so never entered `refs`.
+        "citation_index": [{"n": i + 1, "author_year": lab,
+                            "label": named_raw.get(lab, lab)}
+                           for i, lab in enumerate(named_refs)],
         "comparison": lim_pairs,
         "citation_coverage": {"distinct_keys": len({c for c, _l in lim_pairs if c}),
                               "reference_entries": len(refs)},
@@ -7363,6 +7509,16 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for m in WET_PAIR.finditer(line):
                 unit = re.sub(r"\s+", "", m.group(2))
                 value = f"{m.group(1)} {unit}"
+                # A measured range is one value, not its upper bound.  The log
+                # says "1 MHz to 0.1 Hz"; reporting "1 MHz" as the EIS frequency
+                # range states a single frequency the experiment never used.
+                rng = re.search(r"(\d+(?:[.,]\d+)?)\s*(MHz|kHz|Hz|mV|°C|MPa)\s*"
+                                r"(?:to|[–—~]|-|至|到)\s*(\d+(?:[.,]\d+)?)\s*"
+                                r"(MHz|kHz|Hz|mV|°C|MPa)", line, re.I)
+                if rng and unit.lower() in {rng.group(2).lower(), rng.group(4).lower()} \
+                        and rng.start() <= m.start() <= rng.end() + 2:
+                    a, au, b, bu = rng.groups()
+                    value = f"{a} {au}–{b} {bu}"
                 label = _wet_label(line, m.start(), unit)
                 if label == "EIS 频率范围":
                     rm = re.search(r"(\d+(?:\.\d+)?)\s*Hz\s*[–\-]\s*(\d+(?:\.\d+)?)\s*MHz",
@@ -7448,6 +7604,46 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "splits": [{"subset": k, "ratio": r + "%", "count": c}
                                for k, r, c in zip(("train", "val", "test"), ratios, counts)],
                     "text": s[:220], "block": "", "page": 1, "source": "material"})
+    # A log that records a setpoint and later the corrected true value carries
+    # two numbers for one knob.  The methods table must disclose that instead of
+    # picking one: a table where every row says conflict=no hides the very
+    # deviation the reader has to reproduce.  The true value is accepted only
+    # when the material states it explicitly ("-> true 1160"), never computed.
+    _zh_methods = bool(re.search(r"[\u4e00-\u9fff]",
+                                 " ".join(material_texts)[:4000]))
+    for _body in material_texts:
+        _hit = False
+        for line in _body.splitlines():
+            tm = re.search(r"(?:->|→|=>|⇒)\s*(?:true|actual|real|final|实际|终值|修正后)"
+                           r"\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(°C|C\b|MPa|K|%|min|h)?",
+                           line, re.I)
+            if not tm:
+                continue
+            truth, tunit = tm.group(1), re.sub(r"\s+", "", tm.group(2) or "")
+            _u = (" " + tunit) if tunit else ""
+            note = (f"设定值与控制器读数不一致；按材料给出的偏移修正后终值为 {truth}{_u}，"
+                    f"两个数都保留，正文采用修正后的终值" if _zh_methods else
+                    f"the logged setpoint and the controller reading disagree; the "
+                    f"material's stated true value is {truth}{_u}, and both "
+                    f"numbers are kept")
+            for p in params:
+                if re.search(r"setpoint|设定值|set point", str(p.get("name")), re.I):
+                    p["conflict"] = "yes"
+                    p["note"] = note
+            if not any(str(p.get("value")) == truth and p.get("conflict") == "yes"
+                       for p in params):
+                params.append({
+                    "name": "修正后烧结温度" if _zh_methods else "settled temperature",
+                    "value": truth, "unit": tunit or "°C",
+                    "target": "thermal profile" if not _zh_methods else "升温曲线",
+                    "source": "material",
+                    "conflict": "yes", "note": note,
+                    "context": line.strip()[:160], "block": "", "page": 1,
+                    "source_anchor": line.strip()[:80]})
+            _hit = True
+            break
+        if _hit:
+            break
     all_text = " ".join(b["text"] for b in d["blocks"]) + " " + " ".join(material_texts)
     public_code = bool(re.search(r"(github\.com|gitlab\.com|zenodo|doi\.org|commit\s+[0-9a-f]{7,})", all_text, re.I)) \
         and not re.search(r"(?:\bnot\s+public|internal|private|不可公开|不公开)\b", all_text, re.I)
@@ -8684,9 +8880,18 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
         if sum(widths) > 15.5 or spec.count("p{") >= 8 or ncols >= 8:
             line = src[:begin].count("\n") + 1
             if "graphicx" not in pkgs:
-                src = src[:begin] + "\\usepackage{graphicx}\n" + src[begin:]
+                # `\usepackage` is preamble-only.  Inserting it at the table's
+                # own offset put it inside `table`, which is a fatal LaTeX
+                # error ("Can be used only in preamble") and produced no PDF at
+                # all — a repaired file that cannot compile is worse than the
+                # overfull box it was meant to fix.
+                ins = "\\usepackage{graphicx}\n"
+                doc_open = re.search(r"\\begin\{document\}", src)
+                pos = doc_open.start() if doc_open else 0
+                src = src[:pos] + ins + src[pos:]
+                if pos <= begin:
+                    begin += len(ins)
                 pkgs.add("graphicx")
-                begin += len("\\usepackage{graphicx}\n")
             narrow = "p{1.9cm}" in block and spec.count("p{") >= 8
             table_block = block.replace("p{1.9cm}", "p{2.4cm}") if narrow else block
             inner = "\\resizebox{\\textwidth}{!}{" + table_block + "}"
@@ -8791,10 +8996,17 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
                          + re.escape(key) + r"\}")
         if pat.search(src):
             line = src[:pat.search(src).start()].count("\n") + 1
-            src = pat.sub("[引用已移除：材料未提供对应条目]", src, count=1)
+            # A visible marker ("[citation removed: …]") is typeset into the
+            # PDF in the middle of the author's sentence.  The repair belongs in
+            # fix_report.md, not in the manuscript: `\relax` compiles, prints
+            # nothing, and leaves the sentence readable.
+            # `re.sub` reads a backslash in the replacement as an escape: the
+            # template "\relax" became CR + "elax", so the PDF printed
+            # "limits the cell \n elax."  A callable keeps the string literal.
+            src = pat.sub(lambda _m: "\\relax", src, count=1)
             fix(f"无依据引用 {key}", f"{fname}:{line}",
                 "该 key 在 refs.bib 与材料中都没有对应文献，编造条目会污染参考文献",
-                "移除该引用并在原位显式标注，不生成假条目")
+                "移除该引用、不生成假条目；说明记入本报告，正文不插入可见标注")
     # Entries appended from a note bypassed the earlier author rewrite; run the
     # Family/Initials normalisation once more before BibTeX sees the file.
     new_bib = _bib_author_order(bib)

@@ -43,6 +43,33 @@ def _material_text(doc: Dict[str, Any], pattern: str) -> str:
         if re.search(pattern, str(name), re.I):
             return str(meta.get("text") or "")
     return ""
+_ETAL = re.compile(r"\s*(?:,\s*)?\b(et\s*al\.?|等)\s*$", re.I)
+def split_authors(raw: str) -> Tuple[List[str], str]:
+    """Split an author string into names plus a trailing "et al." marker.
+
+    "Chen et al." is one name plus a marker, not three names.  Splitting on
+    commas alone left `al.` as the family name, so the BibTeX key came out
+    `al2021garnet` and the entry shipped `author = {Chen et al}` — a field no
+    .bst file can parse.  APA lost the period the same way ("Chen et al (2021)").
+    """
+    s = re.sub(r"^\s*\[\d{1,3}\]\s*", "", str(raw or "")).strip(" .;")
+    marker = ""
+    m = _ETAL.search(s)
+    if m:
+        marker = "等" if m.group(1) == "等" else "et al."
+        s = s[:m.start()].strip(" ,.&")
+    parts = [p.strip(" .") for p in re.split(r"[,;&]|\band\b", s) if p.strip(" .")]
+    return parts, marker
+def _family_name(part: str) -> str:
+    """The surname of one name, given either "Chen" or "Vaswani A" order."""
+    toks = str(part or "").split()
+    if not toks:
+        return ""
+    if len(toks) > 1 and re.fullmatch(r"[A-Z]\.?|[A-Z][a-z]?\.?", toks[-1]) and len(toks[-1]) <= 3:
+        # "Vaswani A" / "Ashish Vaswani" both end with an initial or a given name
+        # here; the surname is the token that is not a bare initial.
+        return toks[0]
+    return toks[-1]
 def parse_ref_entry(text: str) -> Dict[str, Any]:
     """Split one reference line into the fields a citation style needs.
 
@@ -660,10 +687,23 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             display_entries = [e for e in entries if str(e.get("n")) not in drop]
 
     def _gbt_authors(authors: str, limit: int = 3) -> str:
-        parts = [p.strip() for p in str(authors or "").split(",") if p.strip()]
+        parts, marker = split_authors(authors)
+        if not parts:
+            return ""
+        def one(p: str) -> str:
+            toks = p.split()
+            # GB/T 7714 prints the family name in capitals for Latin-script
+            # records ("VASWANI A"), and leaves CJK names as they are.
+            if len(toks) > 1 and re.fullmatch(r"[A-Z]\.?", toks[-1]):
+                fam, rest = toks[0], " ".join(toks[1:])
+                return f"{fam.upper()} {rest}" if fam.isascii() else p
+            return p.upper() if p.isascii() and len(toks) == 1 else p
+        out = ", ".join(one(p) for p in parts[:limit])
         if len(parts) > limit:
-            return ", ".join(parts[:limit]) + ", et al."
-        return ", ".join(parts)
+            out += ", 等" if marker == "等" else ", et al."
+        elif marker:
+            out += ", 等" if marker == "等" else ", et al."
+        return out
 
     def gbt(e):
         kind = e.get("type") or "J"
@@ -717,18 +757,39 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if e.get("pages"):
             tail += f", {e['pages']}"
         venue = f"{e['venue']}{tail}. " if e.get("venue") else ""
-        return f"{e['authors']} ({e['year']}). {e['title']}. {venue}".strip()
+        parts, marker = split_authors(e.get("authors"))
+        if not parts:
+            names = str(e.get("authors") or "").strip()
+        elif marker == "等":
+            names = ", ".join(parts) + " 等"
+        elif marker:
+            names = ", ".join(parts) + " et al."
+        elif len(parts) == 1:
+            names = parts[0]
+        elif len(parts) == 2:
+            names = " & ".join(parts)
+        else:
+            names = ", ".join(parts[:-1]) + ", & " + parts[-1]
+        year = str(e.get("year") or "").strip() or "n.d."
+        return f"{names} ({year}). {e['title']}. {venue}".strip()
 
     def bkey(e):
         """A stable, readable BibTeX key: familyname + year + first long word."""
-        first = (e["authors"] or "anon").split(",")[0].split()
-        fam = re.sub(r"[^A-Za-z]", "", first[-1]) if first else "anon"
+        parts, _marker = split_authors(e.get("authors"))
+        fam = re.sub(r"[^A-Za-z]", "", _family_name(parts[0])) if parts else ""
         word = next((w.lower() for w in re.findall(r"[A-Za-z]{4,}", e["title"] or "")), "")
         return (fam.lower() or "anon") + (e["year"] or "nd") + word
 
     def bibtex(e):
         kind = {"C": "inproceedings", "M": "book", "EB/OL": "misc"}.get(e.get("type") or "J", "article")
-        fields = [("author", e["authors"]), ("title", e["title"]), ("year", e["year"])]
+        parts, marker = split_authors(e.get("authors"))
+        if parts:
+            # BibTeX separates names with " and "; "Chen et al." becomes
+            # "Chen and others", the only spelling a .bst understands.
+            author = " and ".join(parts) + (" and others" if marker else "")
+        else:
+            author = e.get("authors")
+        fields = [("author", author), ("title", e["title"]), ("year", e["year"])]
         if e.get("venue"):
             fields.append(("booktitle" if kind == "inproceedings" else "journal", e["venue"]))
         if e.get("volume"):

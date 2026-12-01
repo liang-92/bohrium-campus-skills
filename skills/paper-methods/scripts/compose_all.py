@@ -705,6 +705,16 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for m in WET_PAIR.finditer(line):
                 unit = re.sub(r"\s+", "", m.group(2))
                 value = f"{m.group(1)} {unit}"
+                # A measured range is one value, not its upper bound.  The log
+                # says "1 MHz to 0.1 Hz"; reporting "1 MHz" as the EIS frequency
+                # range states a single frequency the experiment never used.
+                rng = re.search(r"(\d+(?:[.,]\d+)?)\s*(MHz|kHz|Hz|mV|°C|MPa)\s*"
+                                r"(?:to|[–—~]|-|至|到)\s*(\d+(?:[.,]\d+)?)\s*"
+                                r"(MHz|kHz|Hz|mV|°C|MPa)", line, re.I)
+                if rng and unit.lower() in {rng.group(2).lower(), rng.group(4).lower()} \
+                        and rng.start() <= m.start() <= rng.end() + 2:
+                    a, au, b, bu = rng.groups()
+                    value = f"{a} {au}–{b} {bu}"
                 label = _wet_label(line, m.start(), unit)
                 if label == "EIS 频率范围":
                     rm = re.search(r"(\d+(?:\.\d+)?)\s*Hz\s*[–\-]\s*(\d+(?:\.\d+)?)\s*MHz",
@@ -790,6 +800,46 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "splits": [{"subset": k, "ratio": r + "%", "count": c}
                                for k, r, c in zip(("train", "val", "test"), ratios, counts)],
                     "text": s[:220], "block": "", "page": 1, "source": "material"})
+    # A log that records a setpoint and later the corrected true value carries
+    # two numbers for one knob.  The methods table must disclose that instead of
+    # picking one: a table where every row says conflict=no hides the very
+    # deviation the reader has to reproduce.  The true value is accepted only
+    # when the material states it explicitly ("-> true 1160"), never computed.
+    _zh_methods = bool(re.search(r"[\u4e00-\u9fff]",
+                                 " ".join(material_texts)[:4000]))
+    for _body in material_texts:
+        _hit = False
+        for line in _body.splitlines():
+            tm = re.search(r"(?:->|→|=>|⇒)\s*(?:true|actual|real|final|实际|终值|修正后)"
+                           r"\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(°C|C\b|MPa|K|%|min|h)?",
+                           line, re.I)
+            if not tm:
+                continue
+            truth, tunit = tm.group(1), re.sub(r"\s+", "", tm.group(2) or "")
+            _u = (" " + tunit) if tunit else ""
+            note = (f"设定值与控制器读数不一致；按材料给出的偏移修正后终值为 {truth}{_u}，"
+                    f"两个数都保留，正文采用修正后的终值" if _zh_methods else
+                    f"the logged setpoint and the controller reading disagree; the "
+                    f"material's stated true value is {truth}{_u}, and both "
+                    f"numbers are kept")
+            for p in params:
+                if re.search(r"setpoint|设定值|set point", str(p.get("name")), re.I):
+                    p["conflict"] = "yes"
+                    p["note"] = note
+            if not any(str(p.get("value")) == truth and p.get("conflict") == "yes"
+                       for p in params):
+                params.append({
+                    "name": "修正后烧结温度" if _zh_methods else "settled temperature",
+                    "value": truth, "unit": tunit or "°C",
+                    "target": "thermal profile" if not _zh_methods else "升温曲线",
+                    "source": "material",
+                    "conflict": "yes", "note": note,
+                    "context": line.strip()[:160], "block": "", "page": 1,
+                    "source_anchor": line.strip()[:80]})
+            _hit = True
+            break
+        if _hit:
+            break
     all_text = " ".join(b["text"] for b in d["blocks"]) + " " + " ".join(material_texts)
     public_code = bool(re.search(r"(github\.com|gitlab\.com|zenodo|doi\.org|commit\s+[0-9a-f]{7,})", all_text, re.I)) \
         and not re.search(r"(?:\bnot\s+public|internal|private|不可公开|不公开)\b", all_text, re.I)

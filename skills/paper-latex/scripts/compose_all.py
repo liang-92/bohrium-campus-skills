@@ -858,9 +858,18 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
         if sum(widths) > 15.5 or spec.count("p{") >= 8 or ncols >= 8:
             line = src[:begin].count("\n") + 1
             if "graphicx" not in pkgs:
-                src = src[:begin] + "\\usepackage{graphicx}\n" + src[begin:]
+                # `\usepackage` is preamble-only.  Inserting it at the table's
+                # own offset put it inside `table`, which is a fatal LaTeX
+                # error ("Can be used only in preamble") and produced no PDF at
+                # all — a repaired file that cannot compile is worse than the
+                # overfull box it was meant to fix.
+                ins = "\\usepackage{graphicx}\n"
+                doc_open = re.search(r"\\begin\{document\}", src)
+                pos = doc_open.start() if doc_open else 0
+                src = src[:pos] + ins + src[pos:]
+                if pos <= begin:
+                    begin += len(ins)
                 pkgs.add("graphicx")
-                begin += len("\\usepackage{graphicx}\n")
             narrow = "p{1.9cm}" in block and spec.count("p{") >= 8
             table_block = block.replace("p{1.9cm}", "p{2.4cm}") if narrow else block
             inner = "\\resizebox{\\textwidth}{!}{" + table_block + "}"
@@ -965,10 +974,17 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
                          + re.escape(key) + r"\}")
         if pat.search(src):
             line = src[:pat.search(src).start()].count("\n") + 1
-            src = pat.sub("[引用已移除：材料未提供对应条目]", src, count=1)
+            # A visible marker ("[citation removed: …]") is typeset into the
+            # PDF in the middle of the author's sentence.  The repair belongs in
+            # fix_report.md, not in the manuscript: `\relax` compiles, prints
+            # nothing, and leaves the sentence readable.
+            # `re.sub` reads a backslash in the replacement as an escape: the
+            # template "\relax" became CR + "elax", so the PDF printed
+            # "limits the cell \n elax."  A callable keeps the string literal.
+            src = pat.sub(lambda _m: "\\relax", src, count=1)
             fix(f"无依据引用 {key}", f"{fname}:{line}",
                 "该 key 在 refs.bib 与材料中都没有对应文献，编造条目会污染参考文献",
-                "移除该引用并在原位显式标注，不生成假条目")
+                "移除该引用、不生成假条目；说明记入本报告，正文不插入可见标注")
     # Entries appended from a note bypassed the earlier author rewrite; run the
     # Family/Initials normalisation once more before BibTeX sees the file.
     new_bib = _bib_author_order(bib)

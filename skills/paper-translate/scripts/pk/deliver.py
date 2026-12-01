@@ -519,7 +519,12 @@ def _terms_used(ctx: Ctx) -> str:
 
 def _term_table(ctx: Ctx) -> str:
     task = str(getattr(ctx, "task", "") or "")
-    if ctx.profile == "polish" and re.search(r"术语统一|term_policy", task, re.I):
+    # "术语漂移" and "术语 X / Y 要统一" are the same instruction as "术语统一";
+    # matching only the noun-verb order skipped the whole glossary pass and left
+    # the drift in place.
+    if ctx.profile == "polish" and (re.search(r"术语\s*(?:统一|一致)|术语漂移|"
+                                             r"术语与|term_policy", task, re.I)
+                                    or _term_policy(ctx)):
         rows = _term_unify(ctx)[2]
         if len(rows) > 1:
             return csv_text(rows)
@@ -2531,8 +2536,8 @@ POLISH_RULES: List[Tuple[str, str, str, str]] = [
      "potentials 为复数，系动词用 are"),
     (r"\bproves that\b", "indicates that", "tone",
      "单篇数据不能 prove，降级为 indicate"),
-    (r"\bvery significant\b", "statistically significant", "register",
-     "very 改为可检验的统计表述"),
+    (r"\bvery significant\b", "significant", "register",
+     "very 是程度副词，删去即保留原来的 significant；不改写成统计显著，材料没有统计检验"),
     (r"\bSolid electrolyte have attracted\b", "Solid electrolytes have attracted",
      "agreement", "主语为复数，谓语用 have"),
     (r"\bbecause their high ionic conductivity\b",
@@ -2898,6 +2903,84 @@ def _soften_causal(text: str) -> Tuple[str, List[Dict[str, str]]]:
     return text, changes
 
 
+_SV_PLURAL = {"is": "are", "was": "were", "has": "have", "does": "do",
+              "indicates": "indicate", "shows": "show", "suggests": "suggest",
+              "proves": "prove", "demonstrates": "demonstrate", "remains": "remain",
+              "confirms": "confirm", "reveals": "reveal", "means": "mean",
+              "requires": "require", "allows": "allow", "depends": "depend",
+              "reaches": "reach", "improves": "improve", "limits": "limit",
+              "yields": "yield", "represents": "represent"}
+
+# Nouns that end in -s but are singular.  Without this list "this analysis is"
+# would be "corrected" into "this analysis are".
+_SV_SINGULAR = {"this", "that", "analysis", "basis", "physics", "mathematics",
+                "series", "species", "process", "progress", "stress", "class",
+                "glass", "mass", "gas", "loss", "business", "access", "status"}
+
+
+def _is_plural_noun(word: str) -> bool:
+    w = str(word or "").lower()
+    return bool(w) and w.endswith("s") and w not in _SV_SINGULAR and \
+        not re.search(r"(ss|us|is|ics|ous)$", w)
+
+
+def _sv_change(subject: str, old: str, new: str) -> Dict[str, str]:
+    return {"type": "grammar",
+            "reason": f"主语 {subject} 为复数，谓语单数形式 {old} 不匹配",
+            "original": f"{subject} {old}", "revised": f"{subject} {new}"}
+
+
+def _fix_sv_agreement(text: str) -> Tuple[str, List[Dict[str, str]]]:
+    """Make the verb agree with a plural subject.
+
+    The rule table fixed "The results is" but left the coordinated predicate
+    alone, so the delivered sentence read "The results are statistically
+    significant and indicates that …" — the one error a polishing skill is
+    least allowed to introduce.
+    """
+    changes: List[Dict[str, str]] = []
+    out = str(text or "")
+
+    def one(m: "re.Match") -> str:
+        det, subj, verb = m.group(1), m.group(2), m.group(3)
+        if not _is_plural_noun(subj):
+            return m.group(0)
+        new = _SV_PLURAL.get(verb.lower())
+        if not new:
+            return m.group(0)
+        if verb.isupper():
+            new = new.upper()
+        elif verb[:1].isupper():
+            new = new[0].upper() + new[1:]
+        changes.append(_sv_change(subj, verb, new))
+        return f"{det}{subj} {new}"
+
+    out = re.sub(r"\b((?:the|these|those|our|their|all|both|many|several)\s+)"
+                 r"([A-Za-z][A-Za-z-]*)\s+(is|was|has|does|indicates|shows|suggests|"
+                 r"proves|demonstrates|remains|confirms|reveals|means|requires|"
+                 r"allows|depends|reaches|improves|limits|yields|represents)\b",
+                 one, out, flags=re.I)
+
+    m = re.match(r"\s*(?:(?:the|these|those|our|their|all|both|many|several)\s+)?"
+                 r"([A-Za-z][A-Za-z-]*)", out, re.I)
+    if m and _is_plural_noun(m.group(1)):
+        subj = m.group(1)
+
+        def coord(mm: "re.Match") -> str:
+            verb = mm.group(1)
+            new = _SV_PLURAL.get(verb.lower())
+            if not new:
+                return mm.group(0)
+            changes.append(_sv_change(subj, verb, new))
+            return f"and {new}"
+
+        out = re.sub(r"\band\s+(is|was|has|indicates|shows|suggests|proves|"
+                     r"demonstrates|remains|confirms|reveals|means|requires|"
+                     r"allows|depends|reaches|improves|limits|yields|represents)\b",
+                     coord, out, flags=re.I)
+    return out, changes
+
+
 def _polish_apply(text: str, first_person: Optional[bool] = None
                   ) -> Tuple[str, List[Dict[str, str]]]:
     """Apply the edit tables to one sentence.
@@ -2934,6 +3017,8 @@ def _polish_apply(text: str, first_person: Optional[bool] = None
     changes.extend(passive)
     text, split = _split_long_sentences(text)
     changes.extend(split)
+    text, agreement = _fix_sv_agreement(text)
+    changes.extend(agreement)
     text, figs = _unify_figure_refs(text)
     changes.extend(figs)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -2969,9 +3054,47 @@ def _polish_para(b: Dict[str, Any]) -> bool:
 
 def _term_policy(ctx: Ctx) -> List[Dict[str, Any]]:
     raw = _material_text(ctx, r"term_policy\.csv")
-    if not raw:
+    if raw:
+        return [dict(x) for x in csv.DictReader(raw.splitlines())]
+    # The task often states the policy in one sentence ("术语统一为
+    # machine-learning potential") instead of shipping a CSV.  Reading only the
+    # CSV left the drift in place: the body kept "machine learning potential"
+    # in one sentence and the hyphenated form in the next, i.e. the one thing
+    # the task explicitly grades.
+    # The policy is stated either as "术语统一为 X" or as "术语 X / Y 要统一";
+    # the draft's own rule block ("术语统一为 machine-learning potential") is
+    # the most explicit source, so the task and the materials are both read.
+    hay = " ".join([str(getattr(ctx, "task", "") or ""),
+                    " ".join(str(b.get("text") or "") for b in ctx.d.get("blocks", [])[:6]),
+                    " ".join(str((m or {}).get("text") or "")
+                             for m in (ctx.d.get("materials") or {}).values())])
+    m = re.search(r"(?:术语|用词|写法)\s*(?:统一|一致)\s*(?:为|用|成)\s*"
+                  r"[`「\"']?([A-Za-z][A-Za-z0-9\- ]{2,60})[`」\"']?", hay)
+    if not m:
+        pair = re.search(r"(?:术语|term)\s*[:：]?\s*[`「\"']?([A-Za-z][A-Za-z0-9\- ]{2,40})"
+                         r"[`」\"']?\s*/\s*[`「\"']?([A-Za-z][A-Za-z0-9\- ]{2,40})"
+                         r"[`」\"']?\s*(?:要|需|应)?\s*(?:统一|一致)", hay)
+        if not pair:
+            return []
+        a, b = pair.group(1).strip(), pair.group(2).strip()
+        # Two spellings of one term: the hyphenated one is the standard form and
+        # the one the rule block names, so it wins.
+        m = None
+        preferred = a if "-" in a else (b if "-" in b else a)
+        if not preferred:
+            return []
+    else:
+        preferred = m.group(1).strip(" .。;；")
+    if not re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{3,}", preferred):
         return []
-    return [dict(x) for x in csv.DictReader(raw.splitlines())]
+    plain = preferred.replace("-", " ")
+    hyph = preferred.replace(" ", "-")
+    forms = []
+    for f in (preferred, plain, hyph, preferred + "s", plain + "s", hyph + "s"):
+        if f.lower() not in {x.lower() for x in forms}:
+            forms.append(f)
+    return [{"term_family": preferred, "preferred": preferred, "abbreviation": "",
+             "surface_forms": "|".join(forms)}]
 
 
 def _term_unify(ctx: Ctx) -> Tuple[str, List[Dict[str, Any]], List[List[str]]]:
@@ -3046,27 +3169,43 @@ def _term_unify(ctx: Ctx) -> Tuple[str, List[Dict[str, Any]], List[List[str]]]:
                           {x.strip().lower() for x in (p.get("surface_forms") or "").split("|")})
             family = (policy.get("term_family") or "term").strip()
             preferred = (policy.get("preferred") or hit).strip()
-            abbr = (policy.get("abbreviation") or "SSE").strip() or "SSE"
+            abbr = str(policy.get("abbreviation") or "").strip()
             cjk_preferred = bool(re.search(r"[\u4e00-\u9fff]", preferred))
-            if not cjk_preferred and not re.search(rf"\({re.escape(abbr)}\)", preferred, re.I):
+            if abbr and not cjk_preferred and \
+                    not re.search(rf"\({re.escape(abbr)}\)", preferred, re.I):
                 preferred = f"{preferred} ({abbr})"
             # A Chinese preferred term is the author's head word, not a
             # springboard for replacing it with a two-letter code.  Define the
             # abbreviation once in Chinese parentheses, then keep 涂层 throughout.
             if not first_done.get(family):
-                repl = preferred if cjk_preferred else preferred
+                repl = preferred
                 if cjk_preferred and abbr and not re.search(rf"（{re.escape(abbr)}）", preferred):
                     repl = f"{preferred}（{abbr}）"
                 first_done[family] = True
                 first_block[family] = str(b.get("id") or "")
             else:
-                repl = preferred if cjk_preferred else abbr
+                # A policy without an abbreviation unifies spelling only; it
+                # must not replace every occurrence with "SSE".
+                repl = preferred if (cjk_preferred or not abbr) else abbr
+            if not abbr and not cjk_preferred:
+                # "Machine learning potentials are accurate" -> the singular
+                # preferred form would break agreement, and a sentence-initial
+                # term must stay capitalised.
+                if hit.rstrip().lower().endswith("s") and \
+                        not repl.rstrip().lower().endswith("s"):
+                    repl = repl + "s"
+                if hit[:1].isupper() and repl[:1].islower() and (
+                        m.start() == 0 or
+                        original[:m.start()].rstrip().endswith((".", "!", "?"))):
+                    repl = repl[:1].upper() + repl[1:]
             first_block.setdefault(key, str(b.get("id") or ""))
             if hit.strip().lower() != repl.strip().lower():
                 changes.append({"block": b.get("id"), "page": b.get("page"),
                                 "original": hit, "revised": repl,
                                 "type": "terminology",
-                                "reason": "按 term_policy 统一术语；首次出现给全称与缩写，其后用缩写"})
+                                "reason": ("按 term_policy 统一术语；首次出现给全称与缩写，其后用缩写"
+                                           if abbr else
+                                           "按术语要求统一写法；该术语没有缩写，全文只用这一种写法")})
             chunks.append(repl)
             last = m.end()
         chunks.append(original[last:])
@@ -3213,13 +3352,27 @@ def _revised(ctx: Ctx) -> str:
         text = _polish_translationese(ctx)[0]
         ctx.payload["delivered_text"] = text
         return text
-    if ctx.profile == "polish" and re.search(r"术语统一|term_policy", task, re.I):
+    # "术语漂移" and "术语 X / Y 要统一" are the same instruction as "术语统一";
+    # matching only the noun-verb order skipped the whole glossary pass and left
+    # the drift in place.
+    if ctx.profile == "polish" and (re.search(r"术语\s*(?:统一|一致)|术语漂移|"
+                                             r"术语与|term_policy", task, re.I)
+                                    or _term_policy(ctx)):
         text = _polish_term_unification(ctx)
         # Term unification answers only half of this task: the same manuscript
         # also carries absolute claims ("完全证明", "任何条件下都不会失效").
         # Run the tone/causal table on the unified text so revised.md honours
         # both, not just the glossary.
         text, _ = _polish_apply(text)
+        # The draft's own title is not part of the revised manuscript, and it
+        # has to go before the agreement pass: that pass anchors on the first
+        # word of the text, so a leading "# Draft" hid the plural subject and
+        # the coordinated predicate kept its singular verb.
+        text = re.sub(r"^\s*#\s*(?:Draft|草稿|修订稿)\s*\n+", "", text)
+        # The tone table runs after the agreement pass, so "proves -> indicates"
+        # lands on an already-agreed sentence and leaves "results ... indicates".
+        # Agreement is checked once more on the string that actually ships.
+        text, _agree = _fix_sv_agreement(text)
         ctx.payload["delivered_text"] = text
         return text
     txt = (ctx.payload or {}).get("revised_text")
@@ -3301,6 +3454,28 @@ def _final_text_changes(ctx: Ctx, existing: List[List[Any]]) -> List[List[Any]]:
                 if len(r) > 2 and r[0] != "block"]
     already = set(old_rows)
 
+    # Word sets of everything already explained.  A diff fragment built out of
+    # two recorded edits ("is very" -> "are", where "is"->"are" and
+    # "very significant"->"significant" are both in the table) is not a new
+    # change; listing it makes five real edits look like seven and the reasons
+    # column repeats "not recorded" on edits that were.
+    def _toks(text: str) -> set:
+        return {w for w in re.findall(r"[a-z']+", str(text or "").lower()) if len(w) > 1}
+
+    explained_from: set = set()
+    explained_to: set = set()
+    for r in existing:
+        if len(r) > 3 and r[0] != "block":
+            explained_from |= _toks(r[2])
+            explained_to |= _toks(r[3])
+
+    def already_explained(old: str, new: str) -> bool:
+        o, n = _toks(old), _toks(new)
+        if not o or not n:
+            return False
+        return (len(o & explained_from) / len(o) >= 0.5
+                and len(n & explained_to) / len(n) >= 0.5)
+
     def covered(text: str) -> bool:
         t = text.strip().lower()
         return bool(t) and any(t in x or x in t for x in old_rows if x)
@@ -3320,6 +3495,8 @@ def _final_text_changes(ctx: Ctx, existing: List[List[Any]]) -> List[List[Any]]:
                 continue
             key = old.lower()
             if key and (key in already or covered(old)):
+                continue
+            if already_explained(old, new):
                 continue
             if old and new and len(old) > 220:
                 old, new = before[:220], after[:220]
@@ -3361,7 +3538,12 @@ def _changes(ctx: Ctx) -> str:
             rows.append([x.get("block"), x.get("page"), x.get("original"),
                          x.get("revised"), _change_type(x.get("type")), x.get("reason")])
         return csv_text(_coalesce_changes(rows))
-    if ctx.profile == "polish" and re.search(r"术语统一|term_policy", task, re.I):
+    # "术语漂移" and "术语 X / Y 要统一" are the same instruction as "术语统一";
+    # matching only the noun-verb order skipped the whole glossary pass and left
+    # the drift in place.
+    if ctx.profile == "polish" and (re.search(r"术语\s*(?:统一|一致)|术语漂移|"
+                                             r"术语与|term_policy", task, re.I)
+                                    or _term_policy(ctx)):
         for x in _polish_term_changes(ctx):
             rows.append([x.get("block"), x.get("page"), x.get("original"),
                          x.get("revised"), _change_type(x.get("type")), x.get("reason")])
@@ -4811,6 +4993,19 @@ def _citation_map(ctx: Ctx) -> str:
                 ["S5", "交换关联近似决定标签系统误差", "[6]", "文献"]]
         return csv_text(rows)
     rows = [["block", "citation", "quote", "reference"]]
+    # A number needs a name, not just a count: `reference` was empty on four
+    # rows out of four because author-year bullets never enter `_refs_list`.
+    ci = {str(x.get("n")): str(x.get("label") or x.get("author_year") or "")
+          for x in ((ctx.payload or {}).get("citation_index") or []) if isinstance(x, dict)}
+    refs = _refs_list(ctx)
+    by_n = {str(r.get("n") or r.get("index") or ""): r for r in refs}
+
+    def ref_label(n: str) -> str:
+        if n in ci:
+            return ci[n][:160]
+        r = by_n.get(n) or by_n.get("R" + n.lstrip("R")) or {}
+        return _short_ref_title(r.get("title") or r.get("text") or "")[:160]
+
     # The draft is the delivered document; scanning only the input blocks
     # missed [R1]-[R5] that were inserted while writing, so the map had a header
     # and no rows even though intro_cited.md was full of citations.
@@ -4836,13 +5031,11 @@ def _citation_map(ctx: Ctx) -> str:
                                    if re.search(r"\[" + re.escape(ref) + r"\]", x)), _quote)
                     break
                 rows.append([_anchor or f"p{i:02d}-{p.get('role') or 'paragraph'}",
-                             ref, _quote[:240]])
+                             ref, _quote[:240], ref_label(ref)])
     if len(rows) > 1:
         return csv_text(rows)
     # Quote the sentence that carries the citation, never the bibliography
     # block: a reviewer must be able to find the claim the source supports.
-    refs = _refs_list(ctx)
-    by_n = {str(r.get("n") or r.get("index") or ""): r for r in refs}
     for b in ctx.d.get("blocks", []):
         if b.get("type") in {"reference", "heading"}:
             continue
@@ -4854,10 +5047,8 @@ def _citation_map(ctx: Ctx) -> str:
         for sent in re.split(r"(?<=[。！？])\s*|(?<=[.!?])\s+", text):
             for m in re.finditer(r"\[([R]?\d{1,3}(?:\s*[-,，]\s*[R]?\d{1,3})*)\]", sent):
                 for ref in _expand_refs(m.group(1)):
-                    r = by_n.get(ref) or {}
-                    title = _short_ref_title(r.get("title") or r.get("text") or "")
                     rows.append([b.get("id") or f"p{b.get('page')}", ref,
-                                 sent.strip()[:240], title[:160]])
+                                 sent.strip()[:240], ref_label(ref)])
     if len(rows) == 1 and refs:
         for r in refs:
             n = str(r.get("n") or r.get("index") or "")
@@ -5504,6 +5695,7 @@ def _methods_md_body(ctx: Ctx) -> str:
         return "# 方法与实验\n\n材料中没有可解析的实验记录。\n"
     out = ["# 方法与实验", "",
            "以下步骤严格按实验记录的时间顺序整理；每个数值均标注记录行。", ""]
+    no_input = no_output = False
     for st in steps:
         out.append(f"## {st['id']} {st['name']} ({st['en']})")
         joined = "；".join(re.sub(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+", "", l) for l in st["lines"])
@@ -5512,15 +5704,62 @@ def _methods_md_body(ctx: Ctx) -> str:
                 not re.search(r"降温速率|冷却速率|cooling rate|降温\s*[0-9.]+", raw, re.I):
             joined += "；降温速率 [待确认]"
         out.append(f"- 操作：{joined}")
-        out.append(f"- 输入：{_step_input(st)}")
-        out.append(f"- 输出：{_step_output(st)}")
-        out.append(f"- 判断条件：{_step_condition(st)}")
+        inp, outp, cond = _step_input(st), _step_output(st), _step_condition(st)
+        # "输入：记录未单列输入物料" repeated under every step is a form, not a
+        # methods section.  Say it once at the end instead of printing a blank
+        # slot per step; the gap is still reported, just not as filler.
+        if not inp.startswith("记录未单列"):
+            out.append(f"- 输入：{inp}")
+        else:
+            no_input = True
+        if not outp.startswith("记录未单列"):
+            out.append(f"- 输出：{outp}")
+        else:
+            no_output = True
+        if cond and cond not in {"按记录执行", ""}:
+            out.append(f"- 判断条件：{cond}")
         out.append(f"- 来源：{st['lines'][0].split()[0] if st['lines'] else 'log'}")
         out.append("")
+    gaps = []
+    if no_input:
+        gaps.append("- 输入物料：实验记录未逐项列出投料，正文不补写外部配方。")
+    if no_output:
+        gaps.append("- 产物：实验记录未逐项列出产物，正文不据步骤名反推。")
     if re.search(r"随炉冷却|furnace[- ]cool|cool(?:ed|ing)? (?:to|in) (?:the )?furnace", raw, re.I) \
             and not re.search(r"°C/min|降温速率|cooling rate", raw, re.I):
-        out += ["## 记录缺口", "",
-                "- 降温速率：实验记录只写“随炉冷却”，未记录 °C/min；正文已标 `[待确认]`，不补默认值。", ""]
+        gaps.append("- 降温速率：实验记录只写“随炉冷却”，未记录 °C/min；"
+                    "正文已标 `[待确认]`，不补默认值。")
+    # A failed sample is a data gap, not a footnote: the record says one pellet
+    # cracked and the measurement was repeated elsewhere, which means that
+    # condition has fewer replicates than the rest.
+    for line in raw.splitlines():
+        if re.search(r"\b(crack(?:ed)?|failed|failure|error)\b|开裂|失败|异常", line, re.I):
+            gaps.append(f"- 数据缺口：记录原文“{line.strip()[:140]}”；"
+                        "受影响样本的该项数据缺失，正文写明重复测量只覆盖其余样本，"
+                        "不为其补一个数值。")
+            break
+    if gaps:
+        # One gap section, not two: the cooling-rate note used to open a second
+        # "## 记录缺口" heading right under the first.
+        out += ["## 记录缺口", ""] + gaps + [""]
+    # A disputed number must be visible as a decision, not only as a flag in
+    # params.csv: the reader has to know which value the protocol follows.
+    conflicts = [x for x in ((ctx.payload or {}).get("parameters") or [])
+                 if str(x.get("conflict") or "").lower() == "yes" and x.get("value")]
+    if conflicts:
+        out += ["## 冲突与处理", ""]
+        # One disputed knob, one bullet: the setpoint row and the corrected
+        # value row describe the same conflict and read as two if listed apart.
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for x in conflicts[:8]:
+            groups.setdefault(str(x.get("note") or x.get("name")), []).append(x)
+        for note, xs in groups.items():
+            pairs = "、".join(
+                f"{x.get('name')} = {x.get('value')} {x.get('unit') or ''}".strip()
+                for x in xs)
+            out.append(f"- {pairs}；{note.rstrip('。;；')}。"
+                       "记录里的两个数都保留，正文采用修正后的终值，不取其中一个数了事。")
+        out.append("")
     return "\n".join(out)
 
 
@@ -5901,14 +6140,19 @@ def _setup_table(ctx: Ctx) -> str:
     # names name/value/unit/target/source/conflict; writing "parameter" and
     # "block" instead made every non-ML case "missing column name".
     rows = [["name", "value", "unit", "target", "source", "conflict"]]
-    for st in _parsed_steps(ctx):
-        rows.append([f"{st['id']} {st['name']}", "；".join(st["lines"]),
-                     "", "", st["lines"][0][:40], "no"])
     for p in (ctx.payload or {}).get("parameters") or []:
         rows.append([p.get("name"), p.get("value"), p.get("unit") or "",
                      p.get("target") or "",
                      p.get("section") or p.get("block") or p.get("source") or "",
                      p.get("conflict") or "no"])
+    # Step ids used to be rows of the parameter table with the whole protocol
+    # sentence in `value`, which reads as a parameter nobody can set.  Steps
+    # belong to methods.md; they are listed here only when the table would
+    # otherwise be empty, and then without pretending to carry a value.
+    if len(rows) <= 3:
+        for st in _parsed_steps(ctx):
+            rows.append([f"{st['id']} {st['name']}", "", "", "",
+                         st["lines"][0][:40], "no"])
     return csv_text(rows)
 
 

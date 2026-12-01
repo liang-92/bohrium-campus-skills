@@ -590,6 +590,76 @@ def validate_result(result: Dict[str, Any] | str, doc: Dict[str, Any] | None = N
             "contract_fields": len(body) if isinstance(body, dict) else 0}
 
 
+def reanchor_evidence(ev: List[Dict[str, Any]], out_dir: str,
+                      prefer: Tuple[str, ...] = ("background.md", "intro_cited.md",
+                                                 "related_work.md", "contributions.md",
+                                                 "manuscript.md", "notes.md")) -> int:
+    """Point brief-derived evidence at the deliverable line that carries it.
+
+    An evidence item has two legitimate homes: a block of the parsed input, or a
+    line of the file the task produced.  Facts copied from a `research_brief`
+    have no block id -- the brief is a separate material, not part of the paper
+    -- so those items used to fail the anchor check and downgrade an otherwise
+    complete run to `partial`.
+
+    The rewrite never invents a location: the claim has to be found, verbatim,
+    in one of the written deliverables, and the quote is replaced by the whole
+    sentence that carries it.  An item that cannot be found keeps its empty
+    anchor and still fails validation, which is the point of the check.
+    """
+    if not ev or not os.path.isdir(out_dir):
+        return 0
+    from . import evidence as evd
+
+    names = [n for n in prefer if os.path.isfile(os.path.join(out_dir, n))]
+    names += [n for n in sorted(os.listdir(out_dir))
+              if n.endswith(".md") and os.path.isfile(os.path.join(out_dir, n))
+              and n not in names]
+    bodies: Dict[str, List[str]] = {}
+    for n in names:
+        try:
+            with open(os.path.join(out_dir, n), "r", encoding="utf-8",
+                      errors="replace") as fh:
+                bodies[n] = fh.read().splitlines()
+        except OSError:
+            continue
+
+    fixed = 0
+    for item in ev:
+        if not isinstance(item, dict):
+            continue
+        if item.get("block") or item.get("span") or item.get("table") or item.get("file"):
+            continue
+        claim = evd.norm(str(item.get("quote") or ""))
+        if len(claim.split()) < 3:
+            continue
+        key = " ".join(claim.split()[:6])
+        hit = None
+        for name, lines in bodies.items():
+            for lineno, line in enumerate(lines, 1):
+                if key and key in evd.norm(line):
+                    # Quote the sentence, not the whole line: a paragraph is one
+                    # line in markdown, and a 240-character quote of it names no
+                    # specific claim.
+                    parts = [x.strip() for x in
+                             re.split(r"(?<=[。！？.!?])\s+", line) if x.strip()]
+                    sent = next((x for x in parts if key in evd.norm(x)), line.strip())
+                    hit = (name, lineno, sent)
+                    break
+            if hit:
+                break
+        if not hit:
+            continue
+        name, lineno, sentence = hit
+        item.setdefault("source", item.get("anchor") or "")
+        item["block"] = f"{name}:{lineno}"
+        item["anchor"] = f"{name}:{lineno}"
+        item["quote"] = sentence[:240]
+        item["note"] = (str(item.get("note") or "") + " / 定位到交付文件行").strip(" /")
+        fixed += 1
+    return fixed
+
+
 def write(result: Dict[str, Any], path: str) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:

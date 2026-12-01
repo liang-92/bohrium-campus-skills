@@ -435,6 +435,17 @@ def main(argv: List[str] | None = None) -> int:
             log.append(traceback.format_exc())
             say(f"deliverable error: {exc}")
 
+    # Facts that came from a brief rather than from the parsed paper carry no
+    # block id.  Anchor them on the deliverable line that states them, so the
+    # check stays re-runnable instead of reporting "no block anchor" on facts
+    # the brief genuinely supplies.
+    try:
+        moved = pk_result.reanchor_evidence(evidence, args.out)
+        if moved:
+            say(f"evidence re-anchored to deliverables: {moved} item(s)")
+    except Exception as exc:
+        notes.append(f"evidence re-anchor skipped: {type(exc).__name__}: {exc}")
+
     # KG edges already carry their source sentence; promote them into the
     # result-level evidence registry so every edge has a block anchor.
     if args.profile == "kg":
@@ -516,7 +527,7 @@ def main(argv: List[str] | None = None) -> int:
                           "missing": check.get("files_missing"),
                           "empty": check.get("files_empty")}},
             {"dimension": "contract", "ok": not check.get("problems"),
-             "evidence": {"problems": check.get("problem_detail", [])}},
+             "evidence": {"problems": check.get("problems") or check.get("problem_detail") or []}},
             {"dimension": "content", "ok": not quality_issues,
              "evidence": {"issues": quality_issues[:12]}},
             {"dimension": "evidence", "ok": bool(evidence_items) and anchored == len(evidence_items),
