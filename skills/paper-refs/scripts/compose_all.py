@@ -769,6 +769,20 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if _e.get("_from_bib") and _e.get("title"):
             _e["raw_source"] = str(_e.get("raw") or "")[:600]
             _e["raw"] = gbt(_e)
+    # Evidence must quote the record the deliverable actually prints, not the
+    # parser's intermediate "W. C. Hao Lin" inversion, and each quote must name
+    # the entry number a reader can look up.  Build it after the GB/T rerender.
+    evidence = []
+    for _i, _e in enumerate(display_entries, 1):
+        _q = str(_e.get("raw") or _e.get("text") or "").strip()
+        if not _q:
+            continue
+        add_evidence(evidence, {
+            "block": str(_e.get("block") or ""), "page": int(_e.get("page") or 1),
+            "quote": cut(_q, 240), "why": f"reference entry {_i}",
+            "note": f"reference entry {_i}",
+            "claim": cut(_q, 90), "source": str(_e.get("block") or f"entry {_i}"),
+            "type": "原文保留"})
     payload = {
         "entries": entries,
         "references": display_entries,

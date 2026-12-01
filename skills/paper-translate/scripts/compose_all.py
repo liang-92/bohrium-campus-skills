@@ -284,15 +284,24 @@ def _term_inventory(doc: Dict[str, Any], minimum: int = 0) -> List[Dict[str, Any
             add(term, zh, "domain glossary")
 
     # Statistical shorthand used by results sentences; a translator needs the
-    # expansion once, not a guess per occurrence.
+    # expansion once, not a guess per occurrence.  Two-character notation rows
+    # (n=, p<) skip the generic minimum-length guard, which exists to keep
+    # stopword fragments out, not to drop statistical symbols.
+    def _notion(term: str, zh: str, note: str) -> None:
+        found[term.lower()] = {
+            "term": term, "zh": zh,
+            "count": max(1, corpus.lower().count(term.lower())),
+            "first": 10 ** 9, "first_loc": "", "note": note,
+        }
+
     if re.search(r"\bOR\s*[=:]?\s*\d|odds ratio", corpus, re.I):
         add("odds ratio", "比值比（OR）", "statistical abbreviation")
     if re.search(r"\bCI\s*[=:]?\s*[\[(]?\s*[-\d]|confidence interval", corpus, re.I):
         add("confidence interval", "置信区间（CI）", "statistical abbreviation")
     if re.search(r"\bn\s*=\s*\d", corpus):
-        add("n=", "样本量 n=", "statistical notation")
+        _notion("n=", "样本量 n=", "statistical notation")
     if re.search(r"\bp\s*[<>=]\s*0?\.\d", corpus):
-        add("p<", "p 值阈值 p<", "statistical notation")
+        _notion("p<", "p 值阈值 p<", "statistical notation")
 
     # Full form + abbreviation, e.g. electrochemical impedance spectroscopy (EIS)
     for m in re.finditer(r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s*"
@@ -504,12 +513,13 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                           "zh": _zh, "count": _n})
             _have_terms.add(_term)
     for t in terms:
-        t["zh"] = SEED_GLOSSARY.get(t["term"].lower(), "")
-        if not t["zh"]:
-            t["zh"] = TRANSLATE_DOMAIN_TERMS.get(t["term"].lower(), "")
+        low = t["term"].lower()
+        t["zh"] = (SEED_GLOSSARY.get(low, "")
+                   or TRANSLATE_DOMAIN_TERMS.get(low, "")
+                   or t.get("zh") or "")
         if not t["zh"]:
             for k, v in SEED_GLOSSARY.items():
-                if k in t["term"].lower():
+                if k in low:
                     t["zh"] = v
                     break
     # Short method/caption inputs often contain each term only once.  A

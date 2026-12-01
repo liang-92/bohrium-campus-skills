@@ -1162,7 +1162,8 @@ KG_RULES: List[Tuple[str, str, str]] = [
                r"removal efficiency|conversion|selectivity|current density|impedance)\b", ""),
 ]
 VALUE_RX = re.compile(
-    r"\b\d+(?:[.,]\d+)?(?:\s*(?:–|-|to)\s*\d+(?:[.,]\d+)?)?\s*"
+    r"\b\d+(?:[.,]\d+)?(?:\s*(?:±|\+/-)\s*\d+(?:[.,]\d+)?)?"
+    r"(?:\s*(?:–|-|to)\s*\d+(?:[.,]\d+)?)?\s*"
     r"(?:×\s*10-?\d+\s*)?(?:S cm-1|S/cm|Ω cm2|Ω·cm2|mA cm-2|GPa|µm|μm|%|K|h|s|"
     r"MPa|rpm|Hz|mV|mm|目|micrometre|micrometer)\b")
 
@@ -1189,6 +1190,14 @@ def _kg_bad_label(surface: str, kind: str = "") -> bool:
     if re.match(r"^(?:under|according to|per)\s", s, re.I):
         return True
     low = s.lower()
+    # Appositive descriptors of a standard or practice ("the international
+    # corrosive atmosphere standard", "internal chamber practice") are not
+    # standalone entities; their head noun is a generic setting, not a thing.
+    if re.search(r"\b(?:atmosphere|standard|practice|chamber|procedure|setup|"
+                 r"approach|methodology|condition|conditions)\s*$", low) \
+            and not re.search(r"\b(?:GB/T|ISO|ASTM|EN|JIS|DIN|Q\d{3}|EIS|XRD|SEM|"
+                              r"TEM|NMR|XPS|FTIR|Raman|DFT)\b", s, re.I):
+        return True
     if re.match(r"^(?:from|to|after|before|as|and|but|which|that|this|these|those|"
                 r"the authors|the results|it|they|we|there|under|above|below|over)\b", low):
         return True
@@ -1361,12 +1370,31 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
             if form and not _kg_bad_label(str(form), e.get("type", "")):
                 labels.setdefault(str(form).lower(), e)
     ordered = sorted(labels.items(), key=lambda kv: len(kv[0]), reverse=True)
+    # A bare head noun refers back to the multi-word entity: "The primer uses a
+    # zinc dust filler" where the entity is "zinc-rich epoxy primer".  The bare
+    # noun is registered as an alias only when one entity in this paper owns it.
+    _ALIAS_HEADS = {"primer", "filler", "coating", "panel", "panels", "surface",
+                    "binder", "particles", "additive", "inhibitor", "substrate",
+                    "film", "resin", "powder", "steel", "layer"}
+    alias_map: Dict[str, Dict[str, str]] = {}
+    for label, e in labels.items():
+        toks = label.split()
+        if len(toks) >= 2:
+            head = toks[-1].lower()
+            if head in _ALIAS_HEADS:
+                alias_map.setdefault(head, e)
 
     def hits(sent: str) -> List[Tuple[int, int, Dict[str, str]]]:
         found: List[Tuple[int, int, Dict[str, str]]] = []
         low = sent.lower()
         for label, e in ordered:
             for m in re.finditer(r"(?<!\w)" + re.escape(label) + r"(?!\w)", low):
+                if not any(h[0] == m.start() and h[1] == m.end() for h in found):
+                    found.append((m.start(), m.end(), e))
+        for head, e in alias_map.items():
+            if len(head) < 3:
+                continue
+            for m in re.finditer(r"(?<!\w)" + re.escape(head) + r"(?!\w)", low):
                 if not any(h[0] == m.start() and h[1] == m.end() for h in found):
                     found.append((m.start(), m.end(), e))
         return sorted(found, key=lambda h: (h[0], -(h[1] - h[0])))
@@ -1465,6 +1493,18 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
                         elif not cond and re.search(r"Ar-sintered", sent, re.I):
                             cond = "Ar-sintered"
                         add(sub, pred, obj, cond, b, sent)
+            # "Panels of Q235B were prepared to an 85 +/- 5 micrometre coating
+            # thickness" states a measured thickness of the substrate; the
+            # nearest-object rule otherwise attaches the number to the noun
+            # "coating thickness" and rejects the resulting numeric edge.
+            _tm = re.search(r"prepared to (?:an? )?(\d+(?:\.\d+)?\s*(?:±|\+/-)\s*"
+                            r"\d+(?:\.\d+)?\s*(?:micrometre|micrometer|µm|μm))"
+                            r"\s+coating thickness", sent, re.I)
+            if _tm:
+                _mat = next((h[2]["surface"] for h in hs
+                             if h[2].get("type") == "Material"), "")
+                if _mat:
+                    add(_mat, "has_value", _tm.group(1), "", b, sent)
             # Copula / possession: "ASR was 42 Ω cm2" has no cue verb but is a
             # directly stated measurement, not an inferred relation.
             for m in re.finditer(r"\b(?:was|were|is|are|reached)\s+", sent, re.I):
@@ -1512,10 +1552,29 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
         if re.search(r"Ar-sintered", full, re.I) and re.search(r"air-sintered", full, re.I) \
                 and "reach" in full.lower() and "ar" in labels and "dry air" in labels:
             add("Ar", "outperforms", "dry air", "298 K", b, full)
+    # A bare head noun and its full entity can both reach the cue loop:
+    # "primer uses zinc dust filler" and "zinc-rich epoxy primer uses zinc dust
+    # filler" are the same edge.  Keep the longer, more specific subject.
+    _subj_keys = {str(r.get("subject") or "").lower() for r in out}
+    _drop = set()
+    for _i, _r in enumerate(out):
+        _s = str(_r.get("subject") or "")
+        _long = [x for x in _subj_keys
+                 if x != _s.lower() and x.endswith(" " + _s.lower())
+                 and ("-" in x or len(x.split()) >= 3)]
+        if not _long:
+            continue
+        _l = max(_long, key=len)
+        if any(str(o.get("subject") or "").lower() == _l
+               and o.get("predicate") == _r.get("predicate")
+               and str(o.get("object") or "").lower() == str(_r.get("object") or "").lower()
+               for o in out):
+            _drop.add(_i)
+    if _drop:
+        out = [r for _i, r in enumerate(out) if _i not in _drop]
+        for _i, _r in enumerate(out, 1):
+            _r["rel_id"] = f"r{_i:02d}"
     return out
-
-
-def _clusters(ctx: Ctx) -> str:
     clusters = (ctx.payload or {}).get("clusters") or []
     return json.dumps({"clusters": clusters}, ensure_ascii=False, indent=2)
 
@@ -2332,6 +2391,21 @@ def _graph(ctx: Ctx, key: str = "graph") -> str:
         _seen_edge.add(key)
         _uniq_edges.append(e)
     edges = _uniq_edges
+    # Composer edges and typed edges can name the same subject at two levels
+    # ("primer" / "zinc-rich epoxy primer").  Keep the specific one.
+    _labels = {str(e.get("source") or "").strip().lower() for e in edges}
+    _keep = []
+    for e in edges:
+        s = str(e.get("source") or "").strip().lower()
+        long = [x for x in _labels if x != s and x.endswith(" " + s)
+                and ("-" in x or len(x.split()) >= 3)]
+        if long and any(str(o.get("source") or "").strip().lower() == max(long, key=len)
+                        and str(o.get("relation") or "") == str(e.get("relation") or "")
+                        and str(o.get("target") or "").strip().lower()
+                        == str(e.get("target") or "").strip().lower() for o in edges):
+            continue
+        _keep.append(e)
+    edges = _keep
     for i, n in enumerate(nodes):
         n.setdefault("id", f"n{i + 1:03d}")
         n.setdefault("label", "")

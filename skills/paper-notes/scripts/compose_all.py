@@ -1184,16 +1184,19 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                               "values": [_c["claim"], f"p={_p['p']}"],
                               "anchors": [x for x in (_c["block"], _p["block"]) if x],
                               "pages": [_c["page"], _p["page"]],
-                              "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径"})
+                              "resolution": "文中称显著但 p 值不支持：并列保留，待作者复核统计口径",
+                              "confidence": 0.6})
     # Sample size: abstract n=1024 versus group sizes in the table (562+618).
-    ns = []
+    ns: List[Dict[str, str]] = []
     for b in d["blocks"]:
+        bid = str(b.get("id") or "")
         for m in re.finditer(r"\bn\s*=\s*(\d{2,6})", b.get("text") or "", re.I):
-            ns.append(int(m.group(1)))
+            ns.append({"value": m.group(1), "anchor": bid})
         for m in re.finditer(r"(\d{2,6})\s*(?:participants|patients|subjects|受试者|参与者)",
                              b.get("text") or "", re.I):
-            ns.append(int(m.group(1)))
+            ns.append({"value": m.group(1), "anchor": bid})
     for _t in d.get("tables") or []:
+        _anchor = str(_t.get("caption_block") or _t.get("id") or "")
         _head = [str(x) for x in (_t.get("header") or [])]
         for _j, _h in enumerate(_head):
             if re.search(r"participants?|sample size|n\b|人数|样本", _h, re.I):
@@ -1202,10 +1205,14 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     if _j < len(_row) and re.fullmatch(r"\d{2,6}", str(_row[_j]).strip()):
                         _nums.append(int(_row[_j]))
                 if len(_nums) >= 2:
-                    ns.append(sum(_nums))
-    if len(set(ns)) > 1:
-        conflicts.append({"metric": "sample size", "values": [str(x) for x in sorted(set(ns))],
-                          "resolution": "摘要与正文/表格的样本量不一致：并列保留，不合并"})
+                    ns.append({"value": str(sum(_nums)), "anchor": _anchor})
+    if len({p["value"] for p in ns}) > 1:
+        anchors = [p["anchor"] for p in ns if p["anchor"]]
+        conflicts.append({"metric": "sample size",
+                          "values": [str(x) for x in sorted({p["value"] for p in ns}, key=int)],
+                          "anchors": anchors[:2],
+                          "resolution": "摘要与正文/表格的样本量不一致：并列保留，不合并",
+                          "confidence": 0.6})
     payload["conflicts"] = conflicts
     card["conflicts"] = conflicts
     # An erratum notice shipped beside the paper corrects a printed number.  If
@@ -1236,10 +1243,33 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     if errata:
         for e in errata:
             conflicts.append({"metric": e["metric"], "values": e["values"],
+                              "anchors": [e["source"]],
                               "resolution": "勘误与正文冲突：两个值并列保留，未合并，待作者确认",
-                              "source": e["source"]})
+                              "source": e["source"], "confidence": 0.5})
         erratum_note = "勘误：已读取 " + "、".join(e["source"] for e in errata) + \
             "，与正文冲突的数值未合并"
+    # R10(a): a conflict without at least one source anchor is not a deliverable
+    # conflict entry; drop it rather than emit an unverifiable row.
+    conflicts = [c for c in conflicts if c.get("anchors")]
+    payload["conflicts"] = conflicts
+    card["conflicts"] = conflicts
+    # R10(b): when a significance wording is contradicted by a non-significant
+    # p-value, the caveat has to appear on the Abstract evidence itself, not
+    # only in the conflict list.
+    for _c in conflicts:
+        if _c.get("metric") != "p-value vs significance" or not _c.get("anchors"):
+            continue
+        _claim_block = _c["anchors"][0]
+        _stat = _c["values"][1] if len(_c.get("values") or []) > 1 else ""
+        _caveat = f"（原文措辞与统计结果不一致（{_stat}））"
+        for _sn in section_notes:
+            for _slot in ("purpose", "evidence"):
+                _obj = _sn.get(_slot) or {}
+                if _obj.get("block") == _claim_block and _caveat not in str(_obj.get("text") or ""):
+                    _obj["text"] = str(_obj.get("text") or "") + _caveat
+            _sm = _sn.get("summary") or {}
+            if _claim_block in str(_sm.get("anchor") or "") and _caveat not in str(_sm.get("text") or ""):
+                _sm["text"] = str(_sm.get("text") or "") + _caveat
     status = "complete" if card["findings"] and section_notes and not errata else "partial"
     missing = []
     if not card.get("limitations"):
