@@ -1189,14 +1189,6 @@ def _kg_bad_label(surface: str, kind: str = "") -> bool:
     if re.match(r"^(?:under|according to|per)\s", s, re.I):
         return True
     low = s.lower()
-    # Appositive descriptors of a standard or practice ("the international
-    # corrosive atmosphere standard", "internal chamber practice") are not
-    # standalone entities; their head noun is a generic setting, not a thing.
-    if re.search(r"\b(?:atmosphere|standard|practice|chamber|procedure|setup|"
-                 r"approach|methodology|condition|conditions)\s*$", low) \
-            and not re.search(r"\b(?:GB/T|ISO|ASTM|EN|JIS|DIN|Q\d{3}|EIS|XRD|SEM|"
-                              r"TEM|NMR|XPS|FTIR|Raman|DFT)\b", s, re.I):
-        return True
     if re.match(r"^(?:from|to|after|before|as|and|but|which|that|this|these|those|"
                 r"the authors|the results|it|they|we|there|under|above|below|over)\b", low):
         return True
@@ -1369,31 +1361,12 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
             if form and not _kg_bad_label(str(form), e.get("type", "")):
                 labels.setdefault(str(form).lower(), e)
     ordered = sorted(labels.items(), key=lambda kv: len(kv[0]), reverse=True)
-    # A bare head noun refers back to the multi-word entity: "The primer uses a
-    # zinc dust filler" where the entity is "zinc-rich epoxy primer".  The bare
-    # noun is registered as an alias only when one entity in this paper owns it.
-    _ALIAS_HEADS = {"primer", "filler", "coating", "panel", "panels", "surface",
-                    "binder", "particles", "additive", "inhibitor", "substrate",
-                    "film", "resin", "powder", "steel", "layer"}
-    alias_map: Dict[str, Dict[str, str]] = {}
-    for label, e in labels.items():
-        toks = label.split()
-        if len(toks) >= 2:
-            head = toks[-1].lower()
-            if head in _ALIAS_HEADS:
-                alias_map.setdefault(head, e)
 
     def hits(sent: str) -> List[Tuple[int, int, Dict[str, str]]]:
         found: List[Tuple[int, int, Dict[str, str]]] = []
         low = sent.lower()
         for label, e in ordered:
             for m in re.finditer(r"(?<!\w)" + re.escape(label) + r"(?!\w)", low):
-                if not any(h[0] == m.start() and h[1] == m.end() for h in found):
-                    found.append((m.start(), m.end(), e))
-        for head, e in alias_map.items():
-            if len(head) < 3:
-                continue
-            for m in re.finditer(r"(?<!\w)" + re.escape(head) + r"(?!\w)", low):
                 if not any(h[0] == m.start() and h[1] == m.end() for h in found):
                     found.append((m.start(), m.end(), e))
         return sorted(found, key=lambda h: (h[0], -(h[1] - h[0])))
@@ -1421,6 +1394,7 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
            (r"\bdominat\w*\b", "dominates")]
 
     for b in [x for x in ctx.d.get("blocks", []) if x.get("type") == "body"]:
+        last_subj = ""
         for sent in _sentences_of(b):
             hs = hits(sent)
             # Explicit contrast: "A, rather than B, dominates ..." is not a
@@ -1450,9 +1424,17 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
                     sub_e = before[-1][2] if before else None
                     obj_e = after[0][2] if after else None
                     if not sub_e:
+                        # "A parallel check was conducted against ISO 9227" has
+                        # no subject noun the extractor knows; the check refers
+                        # back to the method named in the previous sentence, so
+                        # use that method rather than dropping the standard.
+                        if obj_e and last_subj and pred in {"follows", "uses"} \
+                                and obj_e.get("type") == "Method":
+                            add(last_subj, pred, obj_e["surface"], "", b, sent)
                         continue
                     if sub_e.get("type") == "Value":
                         continue
+                    last_subj = sub_e.get("surface") or last_subj
                     if not obj_e:
                         # A measurement directly after the cue is a valid object;
                         # a bare unit or clause fragment is not.

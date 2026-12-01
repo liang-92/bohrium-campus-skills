@@ -998,14 +998,6 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
 
     for _c in claims:
         _calibrate_claim(_c)
-        # R9: an observational design (cohort / OR / CI) cannot support a
-        # causal label.  Whatever extraction path produced the assertion, a
-        # residual `causal` type on such a document is downgraded to
-        # `association`; the causal_overreach flag stays as the audit trail.
-        if _obs_doc and _c.get("type") == "causal" and not re.search(
-                r"randomi[sz]ed|controlled trial|mechanis|实验验证|干预",
-                str(_c.get("assertion") or ""), re.I):
-            _c["type"] = "association"
     title = str(d["meta"].get("title") or "").strip()
     # A heading-leftover such as "复合句拆成原子断言" is the task label, not a
     # paper title.  Provenance must say not_reported rather than echo it.

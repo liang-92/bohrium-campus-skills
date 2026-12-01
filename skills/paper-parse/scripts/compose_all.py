@@ -568,10 +568,6 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                              _end if _end is not None else _y + 140))
 
     def _is_table_fragment(b):
-        # A block the parser already filed under a table (continuation cell or
-        # caption-near fragment) is not prose; keep it out of the body stream.
-        if b.get("in_table") or b.get("overlap_role"):
-            return True
         _pg = int(b.get("page") or 0)
         _bb = b.get("bbox") or [0, 0, 0, 0]
         _cx, _cy = (_bb[0] + _bb[2]) / 2.0, (_bb[1] + _bb[3]) / 2.0
