@@ -3415,7 +3415,10 @@ def _changes(ctx: Ctx) -> str:
                        "type": r[4], "reason": r[5], "kept": True})
     rows.extend(finals)
     if len(rows) > 1:
-        return csv_text(_coalesce_changes(rows))
+        # Keep one CSV row per rewrite record.  Coalescing adjacent spans made
+        # `rewrites` (12) and changes.csv (11) disagree, which reads as a lost
+        # edit even when the text is correct.
+        return csv_text(rows)
     fp = _doc_first_person(ctx.d)
     for b in _paras(ctx.d):
         if not _polish_para(b):
@@ -3430,7 +3433,7 @@ def _changes(ctx: Ctx) -> str:
             seen.add(key)
             rows.append([b["id"], b["page"], ch["original"], ch["revised"],
                          _change_type(ch["type"]), ch["reason"]])
-    return csv_text(_coalesce_changes(rows))
+    return csv_text(rows)
 
 
 def _tone_map(ctx: Ctx) -> str:

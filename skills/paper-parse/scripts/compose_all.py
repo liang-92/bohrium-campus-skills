@@ -46,6 +46,10 @@ def add_evidence(store: List[Dict[str, Any]], item: Dict[str, Any], cap: int = 8
     key = (item.get("block"), item.get("why"))
     if any((e.get("block"), e.get("why")) == key for e in store):
         return
+    # A stable id makes evidence citable by result.json readers; the previous
+    # list left every id null and only the anchor was usable.
+    if not item.get("id"):
+        item["id"] = f"ev{len(store) + 1:03d}"
     store.append(item)
 def _clean_pdf_block(text: str) -> str:
     """Join wrapped PDF lines, removing a hyphen only inside the same block."""
@@ -896,7 +900,14 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         payload["content"]["ocr_note"] = (
             "文字层为空：以上 ocr_blocks 是 OCR 转录，未计入正文，字符级需对照原件校对；"
             "如需正文级引用，请安装高质量 OCR 引擎或人工转录")
-        payload["document"]["block_count"] = 0
+        # The contract's `content.blocks` is a structural inventory, not a
+        # verbatim claim.  Publish the OCR blocks there with an explicit
+        # `text_source=ocr` marker so the section tree and block count are
+        # inspectable, while body.md stays withheld (see deliver._body_blocks).
+        payload["content"]["blocks"] = [
+            dict(_b, text_source="ocr", verbatim=False)
+            for _b in payload["content"]["ocr_blocks"]]
+        payload["document"]["block_count"] = len(payload["content"]["blocks"])
     status = "complete" if d["blocks"] and d["quality"]["chars_per_page"] > 200 else "partial"
     if ocr_only:
         # No text layer means the body itself was not parsed, but a successful

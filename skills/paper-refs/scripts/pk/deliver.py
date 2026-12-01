@@ -4601,7 +4601,10 @@ def _field_report(ctx: Ctx) -> str:
     rows = [["key", "volume", "number", "pages", "doi", "status"]]
     entries = _bib_entries_raw(_material_text(ctx, r"\.bib$"))
     for e in entries:
-        missing = [k for k in ("volume", "number", "pages", "doi") if not e.get(k)]
+        _corp = bool(re.search(r"(group|committee|organization|association|standards|working party)",
+                               str(e.get("author") or e.get("authors") or ""), re.I))
+        _req = ("pages", "doi") if _corp else ("volume", "number", "pages", "doi")
+        missing = [k for k in _req if not e.get(k)]
         rows.append([e.get("key") or "", e.get("volume") or "missing",
                      e.get("number") or "missing", e.get("pages") or "missing",
                      e.get("doi") or "missing",
@@ -4612,8 +4615,11 @@ def _field_report(ctx: Ctx) -> str:
             num = e.get("number") or e.get("issue") or "missing"
             pages = e.get("pages") or "missing"
             doi = e.get("doi") or "missing"
-            miss = [k for k, v in (("volume", vol), ("number", num),
-                                    ("pages", pages), ("doi", doi)) if v == "missing"]
+            _corp = bool(re.search(r"(group|committee|organization|association|standards|working party)",
+                                   str(e.get("authors") or ""), re.I))
+            _req = (("pages", pages), ("doi", doi)) if _corp else \
+                (("volume", vol), ("number", num), ("pages", pages), ("doi", doi))
+            miss = [k for k, v in _req if v == "missing"]
             rows.append([e.get("key") or e.get("n") or "", vol, num, pages, doi,
                          e.get("status") or ("complete" if not miss else "missing:" + ",".join(miss))])
     if re.search(r"clinical|all patients|established for all", _refs_body_text(ctx), re.I):

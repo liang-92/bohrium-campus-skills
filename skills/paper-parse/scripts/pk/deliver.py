@@ -128,6 +128,10 @@ def _sections(ctx: Ctx) -> str:
 
 def _body(ctx: Ctx) -> str:
     d = ctx.d
+    if ((ctx.payload or {}).get("content") or {}).get("body_withheld"):
+        return ("# 正文未回填\n\n"
+                "文字层为空：OCR 转录保存在 `content.ocr_blocks`，未作为逐字正文交付；"
+                "需对照原件校对后再引用。\n")
     lines = []
     printed = _printed_map(ctx)
     blocks = _body_blocks(ctx)
@@ -179,6 +183,10 @@ def _appendix_index(ctx: Ctx) -> int | None:
 
 
 def _body_blocks(ctx: Ctx) -> List[Dict[str, Any]]:
+    # OCR-only scans keep a structural copy under content.blocks for the
+    # contract, but body.md must not present OCR text as verbatim article prose.
+    if ((ctx.payload or {}).get("content") or {}).get("body_withheld"):
+        return []
     # Prefer the reordered blocks written into the payload (parse fixes
     # section order there); fall back to the raw document for other profiles.
     pblocks = ((ctx.payload or {}).get("content") or {}).get("blocks") or []

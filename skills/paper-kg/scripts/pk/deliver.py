@@ -1411,7 +1411,8 @@ def _kg_relations(ctx: Ctx, ents: List[Dict[str, str]] | None = None) -> List[Di
            (r"\bsupport\w*\b|\bconsistent with\b|\bconfirm\w*\b", "supports"),
            (r"\bcontradict\w*\b|\binconsistent with\b", "contradicts"),
            (r"\buses?\b|\bemploy\w*\b|\bmeasured by\b", "uses"),
-           (r"\bprepared (?:to|by|from|with)\b|\bcoated with\b", "uses"),
+           (r"\bprepared (?:by|with)\b|\bcoated with\b", "prepared_with"),
+           (r"\bprepared (?:to|from)\b", "uses"),
            (r"\bshows?\b|\bdemonstrat\w*\b", "shows"),
            (r"\breach(?:es|ed)?\b", "reaches"),
            (r"\bremain(?:ed|s)?\b", "remains"),
@@ -1583,7 +1584,19 @@ def _ambiguity(ctx: Ctx) -> str:
     amb = (ctx.payload or {}).get("ambiguity") or []
     out = ["# 实体歧义与对齐说明", ""]
     if not amb:
-        out.append("未发现需要拆分的同名实体。")
+        # A fixed stub says nothing about this graph.  If the aligner produced
+        # clusters, report the ones that actually merged more than one surface.
+        for c in (ctx.payload or {}).get("clusters") or []:
+            members = c.get("members") or []
+            surfaces = [m.get("surface") for m in members if m.get("surface")]
+            if len(set(surfaces)) < 2:
+                continue
+            out.append(f"## {c.get('canonical') or surfaces[0]}")
+            out.append(f"- 处理：合并为同一实体簇 `{c.get('cluster_id') or ''}`")
+            out.append(f"- 依据：{len(set(surfaces))} 个表面形式同现，按规范名归并")
+            out.append(f"- 簇：{', '.join(dict.fromkeys(surfaces))}")
+        if len(out) == 2:
+            out.append("未发现需要拆分的同名实体。")
     for a in amb:
         out.append(f"## {a.get('surface')}")
         out.append(f"- 处理：{a.get('decision')}")

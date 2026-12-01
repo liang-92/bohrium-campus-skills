@@ -316,6 +316,10 @@ def _knowledge_points(doc: Dict[str, Any], minimum: int = 15) -> List[Dict[str, 
 
     def kind(s: str, section: str = "") -> str:
         low = s.lower()
+        # A definition is not a finding: it names a term without reporting a
+        # measurement.  Check it before the result/conclusion verbs below.
+        if re.search(r"\b(?:refers? to|denotes?|means?|is defined as)\b|指的是|定义为|是指", s, re.I):
+            return "definition"
         # Manipulated axes are variables, even when the sentence also names a
         # method (milling, polishing) or opens with "we examine".
         if re.search(r"we examine how|we ask whether|difference appears at all three milling times|"
@@ -1188,6 +1192,7 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                               "confidence": 0.6})
     # Sample size: abstract n=1024 versus group sizes in the table (562+618).
     ns: List[Dict[str, str]] = []
+    _comps: Dict[str, str] = {}
     for b in d["blocks"]:
         bid = str(b.get("id") or "")
         for m in re.finditer(r"\bn\s*=\s*(\d{2,6})", b.get("text") or "", re.I):
@@ -1205,14 +1210,21 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     if _j < len(_row) and re.fullmatch(r"\d{2,6}", str(_row[_j]).strip()):
                         _nums.append(int(_row[_j]))
                 if len(_nums) >= 2:
-                    ns.append({"value": str(sum(_nums)), "anchor": _anchor})
+                    _sum = str(sum(_nums))
+                    ns.append({"value": _sum, "anchor": _anchor})
+                    _comps[_sum] = "+".join(str(x) for x in _nums)
     if len({p["value"] for p in ns}) > 1:
         anchors = [p["anchor"] for p in ns if p["anchor"]]
-        conflicts.append({"metric": "sample size",
-                          "values": [str(x) for x in sorted({p["value"] for p in ns}, key=int)],
-                          "anchors": anchors[:2],
-                          "resolution": "摘要与正文/表格的样本量不一致：并列保留，不合并",
-                          "confidence": 0.6})
+        _vals = [str(x) for x in sorted({p["value"] for p in ns}, key=int)]
+        _derived = next((v for v in reversed(_vals) if v in _comps), "")
+        _c = {"metric": "sample size", "values": _vals,
+              "anchors": anchors[:2],
+              "resolution": "摘要与正文/表格的样本量不一致：并列保留，不合并",
+              "confidence": 0.6}
+        if _derived:
+            _c["composition"] = f"{_comps[_derived]}={_derived}"
+            _c["derived"] = True
+        conflicts.append(_c)
     payload["conflicts"] = conflicts
     card["conflicts"] = conflicts
     # An erratum notice shipped beside the paper corrects a printed number.  If

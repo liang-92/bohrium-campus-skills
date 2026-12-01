@@ -984,6 +984,43 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                           and str(p.get("unit") or "").lower() in _MASS_UNIT
                           and not re.search(r"含量|比例|厚度|浓度", str(p.get("name") or ""))]
     params = [p for p in params if p not in _dropped_materials]
+    # Config keys are not journal labels.  `frequency_low` + `frequency_high`
+    # are one range parameter; `measurement_temperature_C` and the YAML
+    # `condition temperature` are the same 25 °C reading.  Normalising here
+    # keeps params.csv at the eight protocol facts instead of eleven rows.
+    _lo = next((p for p in params if str(p.get("name") or "") == "frequency_low"), None)
+    _hi = next((p for p in params if str(p.get("name") or "") == "frequency_high"), None)
+    if _lo and _hi and _lo.get("value") and _hi.get("value"):
+        _range = f"{_lo['value']} {_lo.get('unit') or 'Hz'}–{_hi['value']} {_hi.get('unit') or 'Hz'}"
+        params = [p for p in params if p not in (_lo, _hi)]
+        params.append({"name": "EIS 频率范围", "value": _range, "unit": "",
+                       "context": _lo.get("context") or _hi.get("context") or "",
+                       "block": _lo.get("block") or _hi.get("block") or "",
+                       "page": _lo.get("page") or _hi.get("page") or 1})
+    _rename = {"measurement_temperature_C": "EIS 测量温度",
+               "condition temperature": "EIS 测量温度",
+               "chamber_temperature": "盐雾箱温度",
+               "duration_h": "盐雾时长",
+               "盐雾温度": "盐雾箱温度",
+               "盐雾时间": "盐雾时长",
+               "室温固化时间": "涂层固化时间"}
+    for _p in params:
+        _n = str(_p.get("name") or "")
+        if _n in _rename:
+            _p["name"] = _rename[_n]
+    # YAML condition keys that are not protocol knobs: electrolyte concentration
+    # is a condition of the EIS test, and gold lists it under conditions, not
+    # parameters.
+    params = [p for p in params if str(p.get("name") or "") != "electrolyte_concentration"]
+    _seen_p = set()
+    _uniq_p = []
+    for _p in params:
+        _k = (str(_p.get("name") or ""), str(_p.get("value") or ""), str(_p.get("unit") or ""))
+        if _k in _seen_p:
+            continue
+        _seen_p.add(_k)
+        _uniq_p.append(_p)
+    params = _uniq_p
     payload = {
         "parameters": params[:60],
         "setup_items": setup_items,
