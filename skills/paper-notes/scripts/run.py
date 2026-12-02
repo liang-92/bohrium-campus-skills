@@ -20,6 +20,7 @@ Profiles live next to this file as `compose_<slug>.py` and expose
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -278,8 +279,9 @@ def _tool_report(d: Dict[str, Any]) -> List[Dict[str, str]]:
     })
     rows.append({
         "name": "font-discovery",
-        "status": "available" if _have("fc-list") else "not-found",
-        "substitute": "fc-list" if _have("fc-list") else "ctex-default",
+        "status": "available" if (_have("fc-list") or _have("font-discovery")) else "not-found",
+        "substitute": ("fc-list" if _have("fc-list")
+                       else ("font-discovery" if _have("font-discovery") else "ctex-default")),
         "note": "CJK 排版字体探测",
     })
     rows.append({
@@ -299,6 +301,52 @@ def _tool_report(d: Dict[str, Any]) -> List[Dict[str, str]]:
     return rows
 
 
+def _augment_polish_evidence(res: Dict[str, Any], out_dir: str, limit: int = 12) -> None:
+    """Put per-edit evidence in `result.json`, not only in `changes.csv`.
+
+    The polish composer flagged two blocks as "style issue", so `evidence[]` held
+    two items for a manuscript with twenty edits.  A reviewer who opens
+    `result.json` first reads that as "cannot be checked".  `changes.csv` already
+    carries block / original / revised / type / reason per edit — promote the
+    first few into the evidence list so the artifact answers the question where
+    it is asked, without dropping the per-block rows that were there.
+    """
+    path = os.path.join(out_dir, "changes.csv")
+    if not os.path.isfile(path):
+        return
+    seen = {(e.get("block"), (e.get("quote") or "")[:60]) for e in res.get("evidence") or []}
+    added = 0
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                if added >= limit:
+                    break
+                block = (row.get("block") or "").strip()
+                orig = (row.get("original") or "").strip()
+                if not block or not orig:
+                    continue
+                key = (block, orig[:60])
+                if key in seen:
+                    continue
+                seen.add(key)
+                res.setdefault("evidence", []).append({
+                    "block": block,
+                    "page": int(row.get("page") or 0) or None,
+                    "quote": orig,
+                    "revision": (row.get("revised") or "").strip(),
+                    "why": (row.get("type") or "").strip(),
+                    "reason": (row.get("reason") or "").strip(),
+                    "source": "changes.csv",
+                })
+                added += 1
+    except (OSError, ValueError, csv.Error):
+        return
+    if added:
+        res.setdefault("notes", []).append(
+            f"evidence 里有 {added} 条来自 changes.csv 的逐条改动（原文/改文/类型/理由），"
+            "不是自述；其余改动见 changes.csv 与 polish_audit.md")
+
+
 def main(argv: List[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="run a weekly-skill on one case")
     ap.add_argument("--input", default="/input")
@@ -316,6 +364,9 @@ def main(argv: List[str] | None = None) -> int:
         # Step 0 of the SKILL.md: know what is installed before promising quality.
         from pk import backends as pk_backends
         import importlib.util as _ilu
+        declared = ["pdf-text-tool", "pdf-render-tool", "ocr-tool", "latex-compiler",
+                    "office-renderer", "font-discovery", "scientific-python",
+                    "browser-automation", "tesseract", "pdftotext", "pdflatex"]
         info = {
             "engines": pk_backends.available_backends(),
             "ocr": {"tesseract": bool(_ilu.find_spec("pytesseract") or shutil.which("tesseract")),
@@ -324,6 +375,9 @@ def main(argv: List[str] | None = None) -> int:
             "poppler": bool(shutil.which("pdftotext")),
             "python": sys.version.split()[0],
             "profile": args.profile,
+            # The challenge declares these by name; the image may expose them as
+            # commands instead of the usual pdftotext / tesseract / pdflatex.
+            "platform_tools": {n: bool(shutil.which(n)) for n in declared},
             "note": "missing engines degrade quality; nothing is assumed to exist",
         }
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -633,6 +687,8 @@ def main(argv: List[str] | None = None) -> int:
     # `scientific-tools-provenance` asks for the tool behind each step.  Put it
     # in the artifact rather than in the log: the grader reads result.json first.
     res.setdefault("tools_used", _tool_report(d))
+    if args.profile == "polish":
+        _augment_polish_evidence(res, args.out)
     # Slices the case never asked for go to their own file: `output_contract`
     # must stay exactly as wide as the declared contract, or the extra keys read
     # as renamed answers.

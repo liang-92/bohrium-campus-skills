@@ -24,6 +24,17 @@ Diagnose academic prose before rewriting it: long sentences, passive stacking, h
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 润色这段摘要：改语法与语气，数字、单位、引用编号一个不许动 | 「帮我写摘要」——生成，不是润色 |
+| 「结论强度不要被加强也不要被削弱」的改写请求 | 「这段什么意思？」——理解，不是改写 |
+| 要逐句修改说明：原文 / 改文 / 类型 / 理由 | 「标题改短一点」——一句话改动，不必上流程 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -244,6 +255,21 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **限定强度守恒** | `strength_map.csv` 逐句比对改动前后断言强度；`proves → indicates` 这类降级必须留痕 |
+| **保护令牌** | 数字、单位、`[n]` 引用、公式先锁定再改写，改完原样装回 |
+| **规则即数据** | 227 条规则在 `rules/edits.tsv`，可审、可加、可 diff；不是藏在代码里的黑箱 |
+| **逐句审阅** | `polish_audit.md` 对每一句给「改 / 不改 + 理由」，不改也是一种结论 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -260,10 +286,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

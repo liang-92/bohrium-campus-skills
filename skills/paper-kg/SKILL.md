@@ -24,6 +24,17 @@ Build a small, evidence-bound knowledge graph from a paper: entities (methods, d
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 抽实体与关系建图谱，节点和边都要给原文出处 | 「画一张流程示意图」——图片生成 |
+| 把这几篇的材料/方法/指标对齐成一张关系网 | 「总结这篇的贡献」——只要文字摘要 |
+| 要能导出 nodes/edges 与查询示例 | 「这个领域有哪些大牛」——人物检索，需联网 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -246,6 +257,20 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **边也有出处** | 关系不只给 source/target，还给支撑这句话的块号；`evidence_map.csv` 逐条可查 |
+| **类型受控** | 节点类型按 `type_summary.md` 收敛，不出现同义类型各成一类 |
+| **歧义不合并** | 同一名称指两件事时进 `ambiguity.md` 而不是强行并节点 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -263,10 +288,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

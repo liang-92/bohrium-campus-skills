@@ -18,6 +18,7 @@
 | `scripts/ab.py` | 对照两个输出目录，出 `ab_report.md` | 是（不依赖本 Skill 的产物格式） |
 | `examples/` | `case.example.json` → `result.example.json` 的接口示意 | 是（改字段名就能当模板） |
 | `environment/resources.yaml` | 本包的运行依赖声明 | 是 |
+| `rules/glossary.csv` | 英中术语对照表，运行时真读这张表 | 是（并进你自己的翻译记忆即可） |
 
 ## 三十秒跑通
 

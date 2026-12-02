@@ -24,6 +24,17 @@ Translate research papers segment by segment with a locked glossary, protected n
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 把摘要/图表标题译成中文或英文，术语按给定表统一 | 「这个英文词是什么意思？」——查词，不是翻译 |
+| 已有译文读着像直译，要改得像同行写的，同时锁住数字与单位 | 「帮我润色一段中文」——同一语言的修改走润色 |
+| 需要中英对照，且缩写首次出现处要统一 | 「把整本书译完，我只要大意」——超范围，先降级为摘要 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -258,6 +269,20 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **术语先行** | 先建术语表再逐句译，同一实体在全文只有一种译法；`terms_used.csv` 可逐条核对 |
+| **宁可留空** | 术语表与句式模板都对不上时留空并写「未译」，不做半译半英——半译比留空更难校 |
+| **数字单位锁定** | 译前用占位符锁住数字、单位、化学式，译后原样装回 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -277,10 +302,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

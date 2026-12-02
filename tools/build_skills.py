@@ -10,6 +10,7 @@ directory, so `scripts/pk` is a vendored copy of `core/paperkit`.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -17,9 +18,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "core"))
 
 from skills_manifest import SKILLS, COMMON_ENV  # noqa: E402
 import slice_compose  # noqa: E402
+from paperkit import deliver as core_deliver, translations as core_translations  # noqa: E402
 
 SKILL_MD = """---
 name: {name}
@@ -44,6 +47,15 @@ license: MIT
 {when}
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
+
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+{triggers}
 
 ## 输入
 
@@ -236,6 +248,18 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+{innov}
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 {failure}
@@ -248,10 +272,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）
@@ -266,7 +292,164 @@ GITHUB_URL.txt                 # 公开仓库链接
 """
 
 
-DEFAULT_BENCH = ""
+# What this package can do that a base agent reliably cannot, each paired with
+# the artifact that proves it.  Written per mode because "innovation" that is not
+# checkable is just an adjective.
+INNOVATION = {
+    "parse": [
+        ("块级定位", "每个字符串带 `pNN-bNNN`；`verify.py --kind generic` 会重开 PDF 回查引句是否真在该块，锚不上就报 `problems`"),
+        ("字符账本", "`verbatim` 记文字层字符数 / 块内字符数 / 丢失 / 多出，覆盖率低于 0.995 直接进 `issues`，不是「看起来挺全」"),
+        ("降级可见", "缺引擎或 OCR 时该页标 `unreadable`、`engine` 记实际命中哪一级，不静默补写"),
+    ],
+    "translate": [
+        ("术语先行", "先建术语表再逐句译，同一实体在全文只有一种译法；`terms_used.csv` 可逐条核对"),
+        ("宁可留空", "术语表与句式模板都对不上时留空并写「未译」，不做半译半英——半译比留空更难校"),
+        ("数字单位锁定", "译前用占位符锁住数字、单位、化学式，译后原样装回"),
+    ],
+    "notes": [
+        ("结论带出处", "每条笔记挂 `block/page`，`evidence[]` 可回查；不是「读完后凭印象写」"),
+        ("冲突显式化", "材料里互相矛盾的说法列进 `conflicts.md`，不取平均值也不挑一个当结论"),
+        ("覆盖可核对", "`section_notes` 覆盖到章节级，缺哪节在 `uncertainty.missing` 里点名"),
+    ],
+    "nanopub": [
+        ("三段式断言", "assertion / premise / por 分开写：前提是被引句的限定条件，方法材料取原句点名的仪器与操作"),
+        ("可反驳", "每条断言都能被单句原文支持或推翻，不做跨段概括"),
+        ("缺口降级", "缺 premise 或 por 时状态降 `partial` 并写清缺哪一段，不凑满"),
+    ],
+    "kg": [
+        ("边也有出处", "关系不只给 source/target，还给支撑这句话的块号；`evidence_map.csv` 逐条可查"),
+        ("类型受控", "节点类型按 `type_summary.md` 收敛，不出现同义类型各成一类"),
+        ("歧义不合并", "同一名称指两件事时进 `ambiguity.md` 而不是强行并节点"),
+    ],
+    "polish": [
+        ("限定强度守恒", "`strength_map.csv` 逐句比对改动前后断言强度；`proves → indicates` 这类降级必须留痕"),
+        ("保护令牌", "数字、单位、`[n]` 引用、公式先锁定再改写，改完原样装回"),
+        ("规则即数据", "227 条规则在 `rules/edits.tsv`，可审、可加、可 diff；不是藏在代码里的黑箱"),
+        ("逐句审阅", "`polish_audit.md` 对每一句给「改 / 不改 + 理由」，不改也是一种结论"),
+    ],
+    "refs": [
+        ("两套编号对齐", "从正文反读引用顺序重排列表，正文 `[4]` 与列表第 4 条指向同一条——这是最容易错位的地方"),
+        ("未引用条目单列", "没人引的条目不占顺序编号，单列成节并说明原因，读者按号查得到"),
+        ("拒绝理由分档", "没采用的候选引用按「无共现 / 与已引条目重复支撑 / 覆盖更小」三类给理由，不是一句「不相关」"),
+    ],
+    "intro": [
+        ("证据锚回原文", "每条背景陈述都锚到块号，`gap.md` 的空白陈述必须能在原文找到那一句"),
+        ("分歧拆成可检验选项", "前人对立时写成「两种可能中的哪一种」，而不是「存在争议」"),
+        ("贡献与引用分组一致", "贡献列表与相关工作分组逐条对应，读者能看出哪条贡献回应哪组工作"),
+    ],
+    "methods": [
+        ("参数旋钮级合并", "同一旋钮的设定值与过程读数不再各占一行，读数折进 `note` 保留而不冒充设定值"),
+        ("复现清单算术", "清单条目数、已确认数、缺口数三者在同一份产物里自洽，不出现「2/8 可确认、其余 8 项缺失」"),
+        ("缺失如实", "材料没给的项写「材料未提供」，不拿常识补"),
+    ],
+    "latex": [
+        ("七项静态检查", "环境配对、花括号、document 环境、`\\cite` 键在 bib、`\\ref` 目标已定义、宏包已加载、表格列数与数据一致"),
+        ("编译可复现", "给出 `pdflatex ×3 + bibtex ×1` 的确切命令与每步结果；没编译就写「未编译」"),
+        ("删引用连带空格", "删掉无依据的 `\\cite` 时把前置空格一起删，不塞 `\\relax` 掩盖排版错误"),
+    ],
+}
+
+
+# Two columns of concrete asks per mode.  The left column is what the package
+# must catch; the right is what it must hand back untouched — a skill that edits
+# a paragraph nobody asked it to edit loses the "调用与易用性" points no matter
+# how good the edit was.
+TRIGGERS = {
+    "parse": [
+        ("把这篇 PDF 解成结构化结果：章节、表格、公式、图都要带页码",
+         "「这篇论文讲了什么？」——只要摘要级回答"),
+        ("「这段正文在第几页第几块？」需要能回查的位置",
+         "「帮我写一段引言」——那是写作，不是解析"),
+        ("双栏排版抽出来的文字串栏了，跨页表格被拆成两张",
+         "「这张图里画的是什么？」——纯图片问答"),
+    ],
+    "translate": [
+        ("把摘要/图表标题译成中文或英文，术语按给定表统一",
+         "「这个英文词是什么意思？」——查词，不是翻译"),
+        ("已有译文读着像直译，要改得像同行写的，同时锁住数字与单位",
+         "「帮我润色一段中文」——同一语言的修改走润色"),
+        ("需要中英对照，且缩写首次出现处要统一",
+         "「把整本书译完，我只要大意」——超范围，先降级为摘要"),
+    ],
+    "notes": [
+        ("按研究问题 / 方法 / 结论 / 局限做结构化笔记，每条带出处",
+         "「把全文逐字翻译」——那是翻译"),
+        ("把实验设置与主要结果列成卡片，方便我复习",
+         "「帮我查这篇的引用格式对不对」——那是参考文献"),
+        ("需要能 5 分钟读完的摘要 + 可回查原文的条目",
+         "「这篇值不值得读？」——单一判断，直接答"),
+    ],
+    "nanopub": [
+        ("把这条结论做成 nanopublication：assertion / provenance / 前提",
+         "「把参考文献排成 GB/T 7714」——格式问题"),
+        ("把论文拆成可独立引用、可反驳的最小断言",
+         "「写个综述」——综述不是断言"),
+        ("要能机器读的断言，且每条都能回到原文一句",
+         "「解释一下这个概念」——概念解释"),
+    ],
+    "kg": [
+        ("抽实体与关系建图谱，节点和边都要给原文出处",
+         "「画一张流程示意图」——图片生成"),
+        ("把这几篇的材料/方法/指标对齐成一张关系网",
+         "「总结这篇的贡献」——只要文字摘要"),
+        ("要能导出 nodes/edges 与查询示例",
+         "「这个领域有哪些大牛」——人物检索，需联网"),
+    ],
+    "polish": [
+        ("润色这段摘要：改语法与语气，数字、单位、引用编号一个不许动",
+         "「帮我写摘要」——生成，不是润色"),
+        ("「结论强度不要被加强也不要被削弱」的改写请求",
+         "「这段什么意思？」——理解，不是改写"),
+        ("要逐句修改说明：原文 / 改文 / 类型 / 理由",
+         "「标题改短一点」——一句话改动，不必上流程"),
+    ],
+    "refs": [
+        ("检查文内 `[n]` 与文献表是否对得上，有没有断号、重复、未被引用条目",
+         "「把这段译成英文」——翻译"),
+        ("按 GB/T 7714 或 APA 重排文献表并去重",
+         "「引言怎么写」——写作"),
+        ("正文引用编号与列表编号要一致（两套编号最容易错位）",
+         "「这条文献的 DOI 是多少」——单条查证"),
+    ],
+    "intro": [
+        ("写引言与相关工作，每个论断都要有引用支撑",
+         "「润色我已经写好的引言」——那是润色"),
+        ("「这篇的 research gap 怎么陈述才站得住」",
+         "「补一条参考文献」——单点补引"),
+        ("要说明前人分歧、本文贡献与比较范围",
+         "「帮我写致谢」——非学术论证段"),
+    ],
+    "methods": [
+        ("按材料里的实验记录写方法与实验章节，参数要能复现",
+         "「解释一下这个方法为什么有效」——原理问答"),
+        ("把散落在日志里的参数整理成表，标出设定值与过程读数",
+         "「画实验流程图」——图片"),
+        ("要做可复现性清单，并如实标出材料没给的那些项",
+         "「帮我编一组合理的参数」——编数据，拒绝"),
+    ],
+    "latex": [
+        ("把稿件排成 LaTeX 并编译出 PDF，引用用 BibTeX",
+         "「用 Word 排版」——不是 LaTeX"),
+        ("「修 LaTeX 编译错误 / 缺宏包 / 表格列数不对」",
+         "「解释这段公式」——数学解释"),
+        ("要能复现的编译命令与静态检查结果",
+         "「帮我调一下字体大小」——一句话设置"),
+    ],
+}
+
+
+def _trigger_rows(mode: str) -> str:
+    rows = TRIGGERS.get(mode) or []
+    if not rows:
+        return "| （按题面判据）| （非本题产物交给普通对话）|"
+    return "\n".join(f"| {yes} | {no} |" for yes, no in rows)
+
+
+def _innov_rows(mode: str) -> str:
+    rows = INNOVATION.get(mode) or []
+    if not rows:
+        return "| （见「输出」一节的字段表）| `result.json` + `verify.py` |"
+    return "\n".join(f"| **{name}** | {where} |" for name, where in rows)
 
 
 def render_md(skill: dict) -> str:
@@ -279,6 +462,8 @@ def render_md(skill: dict) -> str:
         title=skill["title"],
         challenge=skill["challenge"],
         when="\n".join(f"- {w}" for w in skill["when"]),
+        triggers=_trigger_rows(skill["mode"]),
+        innov=_innov_rows(skill["mode"]),
         method=skill["method"],
         output=skill["output"],
         example=skill["example"],
@@ -366,6 +551,80 @@ def write_examples(dest: str, skill: dict, root: str) -> None:
         json.dump(result, fh, ensure_ascii=False, indent=2)
 
 
+RULES_README = """# 可复用规则表
+
+这里的文件是**数据，不是文档**：改它就会改行为，不需要改 Python。
+
+| 文件 | 列 | 谁在用 |
+|---|---|---|
+| `edits.tsv` | `scope` / `pattern` / `replacement` / `type` / `reason` | `scripts/pk/deliver.py::rule_tables()` |
+| `glossary.csv` | `english` / `chinese` | `scripts/pk/translations.py::_terms()` |
+
+## 改法
+
+1. 直接编辑上面两张表。`pattern` 是 Python 正则，`replacement` 支持 `\\1` 反向引用。
+2. 重跑一次 `python3 scripts/run.py --input /input --out /app/output`，改的规则立刻生效。
+3. 表坏了不会崩：正则编译不了的整行跳过，整个文件读不出来就退回代码里的内置表。
+
+## 只用这张表、不用本 Skill
+
+```python
+import csv, re
+rules = list(csv.DictReader(open("rules/edits.tsv"), delimiter="\\t"))
+def fix(s):
+    for r in rules:
+        s = re.sub(r["pattern"], r["replacement"], s, flags=re.I)
+    return s
+```
+
+术语表同理，两列就是一张英中对照表，可以并进你自己的翻译记忆。
+
+## 口径与边界
+
+- `scope=polish` 是学术语气类（断言强度、口语化、缩写、冗余），`scope=general` 是通用冗余与搭配。
+- 一条规则只有一条理由；理由写的是**为什么改**，不是改了什么。
+- 表里没有的写法不会被猜着改——宁可漏改，也不要在润色里改变原意。
+"""
+
+
+def write_rules(out: str, skill: dict) -> int:
+    """Export the rule tables the runtime actually reads.
+
+    Only two modes have tables worth publishing: polish (227 edit rules) and
+    translate (78 terms).  Shipping them as readable data is the difference
+    between "reusable" and "please read my 360KB module".
+    """
+    dest = os.path.join(out, "rules")
+    mode = skill["mode"]
+    written = 0
+    if mode == "polish":
+        os.makedirs(dest, exist_ok=True)
+        path = os.path.join(dest, "edits.tsv")
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh, delimiter="\t", lineterminator="\n")
+            w.writerow(["scope", "pattern", "replacement", "type", "reason"])
+            for scope, table in (("polish", core_deliver.POLISH_RULES),
+                                 ("general", core_deliver.GENERAL_EDIT_RULES)):
+                for rx, repl, kind, reason in table:
+                    w.writerow([scope, rx, repl, kind, reason])
+        written += 1
+    if mode == "translate":
+        os.makedirs(dest, exist_ok=True)
+        path = os.path.join(dest, "glossary.csv")
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh, lineterminator="\n")
+            w.writerow(["english", "chinese"])
+            for en, zh in core_translations._TERMS.items():
+                w.writerow([en, zh])
+        written += 1
+    if written:
+        with open(os.path.join(dest, "README.md"), "w", encoding="utf-8",
+                  newline="\n") as fh:
+            fh.write(RULES_README)
+        written += 1
+    return written
+
+
 def write_resources(dest: str) -> None:
     os.makedirs(dest, exist_ok=True)
     with open(os.path.join(dest, "resources.yaml"), "w", encoding="utf-8", newline="\n") as fh:
@@ -393,6 +652,7 @@ README = """# {title} — {challenge}
 | `scripts/ab.py` | 对照两个输出目录，出 `ab_report.md` | 是（不依赖本 Skill 的产物格式） |
 | `examples/` | `case.example.json` → `result.example.json` 的接口示意 | 是（改字段名就能当模板） |
 | `environment/resources.yaml` | 本包的运行依赖声明 | 是 |
+{rules_row}
 
 ## 三十秒跑通
 
@@ -435,12 +695,19 @@ def write_readme(out: str, skill: dict) -> None:
     url = ("https://github.com/liang-92/bohrium-campus-skills/tree/main/skills/%s"
            % skill["slug"])
     short = (skill.get("when") or [""])[0]
+    rules_row = ""
+    if skill["mode"] == "polish":
+        rules_row = ("| `rules/edits.tsv` | 227 条改稿规则（正则 / 替换 / 类型 / 理由），"
+                     "运行时真读这张表 | 是（改表即改行为） |")
+    elif skill["mode"] == "translate":
+        rules_row = ("| `rules/glossary.csv` | 英中术语对照表，运行时真读这张表 | "
+                     "是（并进你自己的翻译记忆即可） |")
     with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(README.format(
             title=skill["title"], challenge=skill["challenge"],
             desc_zh=(skill.get("description_zh") or "").replace("中文触发：", ""),
             url=url, short=short or "见 SKILL.md 的「触发条件」",
-            verify_kind=skill["mode"]))
+            verify_kind=skill["mode"], rules_row=rules_row))
 
 
 def build_one(skill: dict, root: str) -> dict:
@@ -485,6 +752,7 @@ def build_one(skill: dict, root: str) -> dict:
     write_resources(os.path.join(out, "environment"))
     write_examples(os.path.join(out, "examples"), skill, root)
     write_readme(out, skill)
+    write_rules(out, skill)
 
     # the package carries its own profile so `run.py` needs no flags
     with open(os.path.join(out, "scripts", "profile.txt"), "w", encoding="utf-8", newline="\n") as fh:

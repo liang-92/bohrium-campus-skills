@@ -24,6 +24,17 @@ Turn a parsed paper into a compilable LaTeX project: escaped body, section hiera
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 把稿件排成 LaTeX 并编译出 PDF，引用用 BibTeX | 「用 Word 排版」——不是 LaTeX |
+| 「修 LaTeX 编译错误 / 缺宏包 / 表格列数不对」 | 「解释这段公式」——数学解释 |
+| 要能复现的编译命令与静态检查结果 | 「帮我调一下字体大小」——一句话设置 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -248,6 +259,20 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **七项静态检查** | 环境配对、花括号、document 环境、`\cite` 键在 bib、`\ref` 目标已定义、宏包已加载、表格列数与数据一致 |
+| **编译可复现** | 给出 `pdflatex ×3 + bibtex ×1` 的确切命令与每步结果；没编译就写「未编译」 |
+| **删引用连带空格** | 删掉无依据的 `\cite` 时把前置空格一起删，不塞 `\relax` 掩盖排版错误 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -266,10 +291,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

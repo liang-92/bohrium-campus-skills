@@ -8,6 +8,8 @@ it stays empty and the result is `partial` until an agent writes `fill.json`.
 
 from __future__ import annotations
 
+import csv
+import os
 import re
 from typing import Dict
 
@@ -191,6 +193,39 @@ _TERMS: Dict[str, str] = {
     "capacity": "容量", "efficiency": "效率", "stability": "稳定性",
 }
 
+_TERM_CACHE: Dict[str, str] = {}
+
+
+def _terms() -> Dict[str, str]:
+    """The English→Chinese term table, read from `rules/glossary.csv` if present.
+
+    Same reasoning as the edit rules: a term table is field knowledge, so it
+    should be a file the reader can extend (their own alloy names, their own
+    instrument names) instead of a dict buried in a module.  The in-code table
+    stays as the fallback, so behaviour is identical when the file is missing.
+    """
+    global _TERM_CACHE
+    if _TERM_CACHE:
+        return _TERM_CACHE
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.environ.get("PK_RULES_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(here)), "rules")
+    path = os.path.join(root, "glossary.csv")
+    table: Dict[str, str] = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                for row in csv.reader(fh):
+                    if len(row) < 2 or not row[0].strip():
+                        continue
+                    if row[0].strip().lower() in {"english", "en", "source"}:
+                        continue                       # header
+                    table[row[0].strip().lower()] = row[1].strip()
+        except OSError:
+            table = {}
+    _TERM_CACHE = table or dict(_TERMS)
+    return _TERM_CACHE
+
 # (pattern, renderer) — the renderer receives the match and must return Chinese.
 _PATTERNS = [
     # X was/were measured/obtained/determined (by|using) Y
@@ -239,8 +274,9 @@ def _zh(phrase: str) -> str:
                r"nm|μm|um|wt%|mol/L|mg/L|g/L|eV)\b", _hold, s)
     low = re.sub(r"^(?:the|a|an)\s+", "", s.strip(), flags=re.I)
     low = low.lower()
-    for en in sorted(_TERMS, key=len, reverse=True):
-        zh = _TERMS[en]
+    terms = _terms()
+    for en in sorted(terms, key=len, reverse=True):
+        zh = terms[en]
         low = re.sub(rf"(?<![a-z]){re.escape(en)}(?![a-z])", lambda _m, z=zh: z, low)
     # A space between two CJK characters is a rendering artefact, not typography.
     low = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", low)

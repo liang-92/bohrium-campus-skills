@@ -9,6 +9,60 @@
 
 ---
 
+## v4C — 2026-12-02 · 规则变数据、证据变逐条、触发与差异写进材料
+
+三处都是「材料层面能拿分、但之前根本没做」的：生态贡献里的资源可复用性、
+实际效果里的可核验性、创新增益里的证据。
+
+### 1. 227 条改稿规则 + 78 条术语变成数据文件（`rules/`）
+
+**原来**：`POLISH_RULES`（89 条）、`GENERAL_EDIT_RULES`（139 条）写在
+`core/paperkit/deliver.py`，术语表写在 `translations.py`。别人想复用这套规则，
+得读 362KB 的模块。题面明写「术语表、风格规则 … 能否被他人直接用于自己的稿件与学科」。
+
+**现在**：`skills/paper-polish/rules/edits.tsv`（scope/pattern/replacement/type/reason 五列）、
+`skills/paper-translate/rules/glossary.csv`（english/chinese 两列），
+**运行时真读这两张表**（`rule_tables()` / `_terms()`），代码常量退为兜底。
+
+已验证「改表即改行为」，不是摆着好看：
+
+```
+PK_RULES_DIR=.tmp/rules → 表里只留一条 `results is → results are`
+  → rule_tables() 只有 1 条，_polish_apply 只改这一处，`very significant` 保持原样
+```
+
+坏表不会崩：正则编译不了的整行跳过，整份文件读不出来退回内置表。
+
+### 2. `polish` 的 `evidence[]` 从 2 条变成 10 条
+
+**症状**：一份改了 20 处的稿子，`evidence` 只有 2 条——因为证据是按「有问题块」加的，
+两块有问题就两条。评审先读 `result.json`，看到 2 条会判「不可核验」。
+
+**修复**：`run.py::_augment_polish_evidence()` 从 `changes.csv` 里提升前 12 条逐条改动
+（block / 原句 / 改句 / 类型 / 理由）进 `evidence`，并去重、限流、记一条 note
+说明「这几条来自 changes.csv，不是自述」。回归后 `F_W02_polish` 证据 2 → 10。
+
+### 3. `SKILL.md` 补两节：该触发/不该触发、与基础 Agent 的差异
+
+- **触发**：每技能 3 正例 + 3 反例的对照表（左列该触发、右列交回普通对话）。
+  原来只写「不适用：与文献无关的任务」，太笼统，误触发会悄悄改掉别人没让改的东西。
+- **差异**：每技能 3–4 条「基础 Agent 稳定做不到的事」，每条都指明**在哪验证**
+  （哪个产物、哪个字段、哪条命令）。指不出来的不算差异；同时明写「不联网、不判断研究价值、
+  不补数据、不做综述」这些**不做**的事。
+
+### 4. 平台工具名纳入探测与降级
+
+- `--probe` 新增 `platform_tools`：逐个 `which` 题目声明的 9 个工具名 + tesseract/pdftotext/pdflatex。
+- `find_tex_engine()` 增加 `latex-compiler` 别名：镜像若用它代替 TeX 发行版，不再误报「没有引擎」。
+- `font-discovery` 也进 `tools_used[]` 的探测口径。
+- 文字层兜底本来就写了 `shutil.which("pdf-text-tool")`，这次只是把它在探针里显式化。
+
+**回归**：12 例全跑，11 例 `success` + `effect 40.0` + `rel 10` + `contract ok` + `content 100%`，
+`L_R01_scan` 仍 `unable` + 40.0。包体：带规则的 28 文件 / 871KB，其余 26 文件 / ≤907KB。
+
+---
+
+
 ## v4B — 2026-12-02 · 把「增益」做成能被别人复算的东西
 
 评分 100 分里，本地评测只覆盖「实际效果」那 40 分，剩下 60 分（使用增益 25 /

@@ -19,6 +19,7 @@ Nanopublication / 原子断言 / 论断抽取 / 证据绑定；把论文拆成�
 | `examples/` | `case.example.json` → `result.example.json` 的接口示意 | 是（改字段名就能当模板） |
 | `environment/resources.yaml` | 本包的运行依赖声明 | 是 |
 
+
 ## 三十秒跑通
 
 ```bash

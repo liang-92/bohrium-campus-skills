@@ -8460,7 +8460,10 @@ def tex_compile_allowed() -> bool:
 
 def find_tex_engine() -> str:
     """Locate pdflatex even when MiKTeX was installed without adding it to PATH."""
-    for name in ("pdflatex", "xelatex", "latexmk"):
+    # `latex-compiler` is the name the challenge declares for this capability; on
+    # an image that ships it instead of a TeX distribution, looking only for
+    # pdflatex would report "no engine" on a machine that can compile.
+    for name in ("pdflatex", "xelatex", "latexmk", "latex-compiler"):
         p = shutil.which(name)
         if p:
             return p

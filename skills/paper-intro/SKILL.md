@@ -24,6 +24,17 @@ Assemble an evidence-bound introduction and related-work outline from a paper: p
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 写引言与相关工作，每个论断都要有引用支撑 | 「润色我已经写好的引言」——那是润色 |
+| 「这篇的 research gap 怎么陈述才站得住」 | 「补一条参考文献」——单点补引 |
+| 要说明前人分歧、本文贡献与比较范围 | 「帮我写致谢」——非学术论证段 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -248,6 +259,20 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **证据锚回原文** | 每条背景陈述都锚到块号，`gap.md` 的空白陈述必须能在原文找到那一句 |
+| **分歧拆成可检验选项** | 前人对立时写成「两种可能中的哪一种」，而不是「存在争议」 |
+| **贡献与引用分组一致** | 贡献列表与相关工作分组逐条对应，读者能看出哪条贡献回应哪组工作 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -265,10 +290,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

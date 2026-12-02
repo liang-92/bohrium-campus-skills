@@ -1,0 +1,229 @@
+scope	pattern	replacement	type	reason
+polish	\bcan['’]t fail\b	cannot fail	absolute-claim	口语化绝对断言，改为 cannot fail 并保留断言强度
+polish	\bbest possible\b	best available	absolute-claim	best possible 无法证伪，改为 best available
+polish	\bIt['’]s clear that\b	It is clear that	contraction	缩写改为完整形式，书面语不用 It's
+polish	\bit['’]s\b	it is	contraction	缩写改为完整形式
+polish	\bcan['’]t\b	cannot	contraction	缩写改为完整形式
+polish	\bdon['’]t\b	do not	contraction	缩写改为完整形式
+polish	\bdoesn['’]t\b	does not	contraction	缩写改为完整形式
+polish	\bwon['’]t\b	will not	contraction	缩写改为完整形式
+polish	\bvery important\b	important	intensifier	very 不增加信息量，删去后语义不变
+polish	\breally important\b	important	intensifier	really 为口语强调，删去后语义不变
+polish	\bextremely useful\b	useful	intensifier	extremely 为口语强调，删去后语义不变
+polish	\bObviously,\s*		intensifier	obviously 预设读者共识，学术写作中删去并一并移除前导逗号
+polish	\bobviously\b\s*		intensifier	obviously 预设读者共识，学术写作中删去
+polish	\balways\b	consistently	absolute-claim	always 为绝对断言，改为 consistently 限定适用范围
+polish	\bproves\b	indicates	tone	单篇数据不能 prove，降级为 indicate
+polish	非常非常重要	重要	intensifier	叠用的程度副词不增加信息量
+polish	不可能在实际中失败	在实际中难以失败	absolute-claim	绝对否定无法证伪，改为限定表述
+polish	\bThe results is\b	The results are	agreement	主语 results 为复数，系动词用 are
+polish	\bresults is\b	results are	agreement	主语 results 为复数，系动词用 are
+polish	\bpotentials is accurate\b	potentials are accurate	agreement	potentials 为复数，系动词用 are
+polish	\bpotentials is\b	potentials are	agreement	potentials 为复数，系动词用 are
+polish	\bproves that\b	indicates that	tone	单篇数据不能 prove，降级为 indicate
+polish	\bvery significant\b	significant	register	very 是程度副词，删去即保留原来的 significant；不改写成统计显著，材料没有统计检验
+polish	\bSolid electrolyte have attracted\b	Solid electrolytes have attracted	agreement	主语为复数，谓语用 have
+polish	\bbecause their high ionic conductivity\b	because of their high ionic conductivity	preposition	because 后缺 of
+polish	\bbecause their\b	because of their	preposition	because 后缺 of
+polish	\bA series of emulsion was\b	A series of emulsions was	number	a series of + 复数名词
+polish	\bA series of emulsions was\b	A series of emulsions were	agreement	a series of + 复数名词作主语，谓语用 were
+polish	\bwas observe\b	was observed	grammar	被动语态需过去分词
+polish	\bThe emulsion are\b	The emulsion is	agreement	单数 emulsion 用 is
+polish	\bviscosity drops sharply\b	viscosity dropped sharply	tense	与 prepared 同一过去时间，改用过去时
+polish	\bA series of pellet was\b	A series of pellets was	number	a series of + 复数名词
+polish	\bA series of pellets was\b	A series of pellets were	agreement	a series of + 复数名词作主语，谓语用 were
+polish	\bComparing with\b	Compared with	dangling	分词悬垂，改为过去分词
+polish	\bthat is three times higher\b	which is three times higher	relative	非限制性定语从句用 which
+polish	\bThe surface layer were\b	The surface layers were	agreement	layer 与 were 数不一致
+polish	\bit was found carbonate species only present on air-sintered pellets\b	carbonate species were found only on air-sintered pellets	voice	被动句缺谓语
+polish	\bThese result suggest\b	These results suggest	agreement	result 应为复数
+polish	\bcontrol the surface chemistry\b	controls the surface chemistry	agreement	主语为单数 sintering atmosphere
+polish	\btherefore influence the measured conductivity\b	therefore influences the measured conductivity	agreement	与 controls 并列，谓语用单数
+polish	\bFurther works is needed to confirmed\b	Further work is needed to confirm	agreement	work 不可数；to 后接原形
+polish	\bwhich may indicate that\b	which may indicate	grammar	indicate 后 that 冗余；保留 may 的弱强度
+polish	\bno dendrite was observed\b	no dendrites were observed	agreement	no + 复数名词作主语，谓语用 were
+polish	\breduced the pellet thickness\b	reduced pellet thickness	style	避免不必要的定冠词；数字 8% 未动
+polish	\bin laminated cell\b	in laminated cells	number	泛指用复数
+polish	\btotally amazing\b	noteworthy	tone	删除主观夸张
+polish	\bprove that\b	suggest that	tone	单篇数据不能 prove
+polish	\bthe only reason\b	a major reason	tone	过度归因
+polish	\bObviously, everyone should\b	It may be advisable to	tone	删除说教语气
+polish	\bWe guess that\b	We hypothesize that	tone	口语化猜测
+polish	\bare all wrong\b	are inconsistent with the present results	tone	攻击性表述
+polish	\bour method is the best\b	our method performs favorably	tone	无法证明最好
+polish	\bdefinitely negligible\b	likely negligible	tone	未测量的结论降级
+polish	具有长期防护能力	在本实验周期内具有防护能力	tone	未做长期老化，不能断言长期防护
+polish	(?:覆层|涂膜|涂层)的防护效果在所有测试条件下均优于商用产品，这一点已被实验完全证实	涂层的防护效果尚未与商用产品作对照，现有结果仅支持所测条件下的防护表现	tone	同时修正商用对照缺失与完全证实两处过度断言
+polish	优于商用产品	尚未与商用产品作对照	tone	没有商用对照数据，不能判定优劣
+polish	可直接推广到海洋工程	推广到海洋工程前仍需现场验证	tone	单一实验室盐雾条件不能证明海洋工程可直接推广
+polish	可直接推广	仍需验证后推广	tone	应用外推需限定条件
+polish	在所有测试条件下	在所测条件下	tone	把全条件断言限定到所测条件
+polish	在在所测条件下	在所测条件下	grammar	介词重复
+polish	现场验证领域	现场验证	grammar	验证后不接领域
+polish	\bWith the rapid development of the society\b	With rapid societal development	register	冗余表达
+polish	\bbecomes more and more serious\b	has become increasingly serious	register	口语化递进
+polish	\bis a very important material, which has the advantages of\b	is an important material with	register	拆句并去冗余
+polish	\bhave done a lot of works in this field\b	have studied this field extensively	register	中式英语
+polish	\bcarry out the research on\b	investigate	register	冗余动词短语
+polish	\bWe very much hope that this study can make a contribution to the development of the society\b	We hope this study contributes to societal development	register	客套与冗余
+polish	\bThe data clearly show that\b	The data indicate that	tone	删除 clearly 的断言强度
+polish	\bgrain boundaries do not matter at all\b	grain boundaries are unlikely to be the dominant factor	tone	绝对化结论降级
+polish	\bThere are a lot of papers about this, but they are all wrong\b\.	Although many studies exist, their conclusions differ from ours.	tone	攻击性表述
+polish	\bWe did not measure the thickness change, but it is definitely negligible\b\.	We did not measure the thickness change, so its contribution remains uncertain.	tone	未测量结论改为不确定性
+polish	\bsolid-state electrolytes\b	solid electrolytes	term	统一术语
+polish	\bsolid-state electrolyte\b	solid electrolyte	term	统一术语
+polish	\bsolid-state ionic conductor\b	solid electrolyte	term	统一术语
+polish	\bsolid ion conductor\b	solid electrolyte	term	统一术语
+polish	\bsuperionic conductor\b	solid electrolyte	term	统一术语
+polish	\bSSE\b	solid electrolyte	term	缩写首次出现应给全称
+polish	完全证明	在所测条件下表明	tone	单组实验不能完全证明，限定到所测条件
+polish	本结果证明减少食盐摄入能够直接降低心血管事件	本结果提示减少食盐摄入可能与心血管事件风险降低相关	causal	观察性结果不能证明因果或直接降低事件
+polish	高盐饮食导致高血压的发生	高盐饮食与高血压的发生相关	causal	观察性队列不能断言因果
+polish	高盐饮食导致高血压	高盐饮食与高血压相关	causal	观察性队列不能断言因果
+polish	在任何条件下都不会失效	在所测条件下未观察到失效	tone	无长期/全条件数据，不能断言任何条件下不失效
+polish	在任何条件下	在所测条件下	tone	全条件断言降级为所测条件
+polish	所有(?:涂层)?试样都	本次所测试样	tone	把全称主语限定到本次试样
+polish	所有(?:测试)?条件下均	在所测条件下	tone	全条件比较降级为所测条件
+polish	适用于全部	适用于本次所测	tone	适用范围限定到本次材料
+polish	已被实验完全证实	在本次实验条件下得到支持	tone	单次实验不能构成完全证实
+polish	毫无疑问	在所测数据范围内	tone	删除无法证伪的确定性表述
+polish	显而易见	从数据看	tone	删除预设读者共识的表述
+general	\bin order to\b	to	structure	in order to 与 to 同义，删去冗余部分
+general	\bdue to the fact that\b	because	structure	due to the fact that 冗赘，直接用 because
+general	\bowing to the fact that\b	because	structure	owing to the fact that 冗赘，直接用 because
+general	\bin spite of the fact that\b	although	structure	in spite of the fact that 冗赘，改用 although
+general	\bthe fact that\b	that	structure	the fact that 多为冗余外壳，直接用 that
+general	\bit (?:is|was) (?:important|necessary|essential) to note that\b		structure	提示读者注意的套话，删去后命题不变
+general	\bit (?:should|must) be (?:noted|emphasised|emphasized) that\b		structure	套话，删去后命题不变
+general	\bit is worth noting that\b		structure	套话，删去后命题不变
+general	^Note that\s+		structure	句首祈使套话，删去后命题不变
+general	\ba (?:large|significant|considerable) number of\b	many	structure	a large number of 冗赘，直接用 many
+general	\ba number of\b	several	structure	a number of 语义含糊，改为 several
+general	\ba total of\b		structure	a total of 不增加信息，删去后数字仍完整
+general	\bfor the purpose of\b	for	structure	for the purpose of 冗赘，直接用 for
+general	\bwith the aim of\b	to	structure	with the aim of 与 to 同义
+general	\bin the event that\b	if	structure	in the event that 冗赘，改用 if
+general	\bprior to\b	before	structure	prior to 可用更简的 before
+general	\bsubsequent to\b	after	structure	subsequent to 可用更简的 after
+general	\bin close proximity to\b	near	structure	in close proximity to 冗赘
+general	\bat the present time\b	currently	structure	at the present time 冗赘
+general	\bwith respect to\b	for	structure	with respect to 冗赘
+general	\bin the case of\b	for	structure	in the case of 冗赘
+general	\bon the basis of\b	from	structure	on the basis of 冗赘
+general	\bas a consequence of\b	because of	structure	as a consequence of 冗赘
+general	\bin the absence of\b	without	structure	in the absence of 冗赘
+general	\bhas the ability to\b	can	structure	has the ability to 冗赘，改用情态动词
+general	\bis able to\b	can	structure	is able to 冗赘，改用情态动词
+general	\bare able to\b	can	structure	are able to 冗赘，改用情态动词
+general	\bhas the potential to\b	can	tone	has the potential to 弱化且冗赘
+general	\bmake use of\b	use	structure	make use of 冗赘
+general	\bmakes use of\b	uses	structure	make use of 冗赘
+general	\bmade use of\b	used	structure	make use of 冗赘
+general	\butili[sz]e\b	use	tone	utilize 为 use 的装饰性长词
+general	\butili[sz]es\b	uses	tone	utilize 为 use 的装饰性长词
+general	\butili[sz]ed\b	used	tone	utilize 为 use 的装饰性长词
+general	\bend result\b	result	structure	end result 同义反复
+general	\bfirst and foremost\b	first	structure	first and foremost 同义反复
+general	\beach and every\b	every	structure	each and every 同义反复
+general	\bvarious different\b	various	structure	various 与 different 重复
+general	\bbasic fundamentals?\b	fundamentals	structure	basic 与 fundamentals 重复
+general	\bpast history\b	history	structure	past 与 history 重复
+general	\bcurrently at present\b	currently	structure	两个时间副词重复
+general	\bjointly together\b	jointly	structure	jointly 与 together 重复
+general	\bcombine together\b	combine	structure	combine 已含 together 之义
+general	\bmerge together\b	merge	structure	merge 已含 together 之义
+general	\breturn back\b	return	structure	return 已含 back 之义
+general	\brepeat(?:ed)? again\b	repeated	structure	repeat 已含 again 之义
+general	\bvery unique\b	unique	tone	unique 不可分级
+general	\bmost optimal\b	optimal	tone	optimal 已是最高级
+general	\bmore better\b	better	grammar	比较级重复
+general	\bcan potentially\b	can	tone	can 与 potentially 语义叠加
+general	\bperformed an? analysis of\b	analyzed	structure	名词化改为动词
+general	\bperformed an? (?:evaluation|assessment) of\b	evaluated	structure	名词化改为动词
+general	\bperformed an? (?:investigation|examination) of\b	investigated	structure	名词化改为动词
+general	\bperformed an? comparison (?:of|between)\b	compared	structure	名词化改为动词
+general	\bconducted an? analysis of\b	analyzed	structure	名词化改为动词
+general	\bconducted an? (?:evaluation|assessment) of\b	evaluated	structure	名词化改为动词
+general	\bconducted an? (?:investigation|examination) of\b	investigated	structure	名词化改为动词
+general	\bconducted an? comparison (?:of|between)\b	compared	structure	名词化改为动词
+general	\bcarried out an? analysis of\b	analyzed	structure	名词化改为动词
+general	\bmakes? a comparison (?:of|between)\b	compares	structure	名词化改为动词
+general	\bprovides? a description of\b	describes	structure	名词化改为动词
+general	\bis an indication of\b	indicates	structure	名词化改为动词
+general	\bis indicative of\b	indicates	tone	is indicative of 冗赘
+general	\bplays? an important role in\b	is central to	tone	plays a role in 为弱断言套话
+general	\ba lot of\b	many	tone	口语化数量表达
+general	\blots of\b	many	tone	口语化数量表达
+general	\bfind out\b	determine	tone	口语化动词短语
+general	\blook into\b	investigate	tone	口语化动词短语
+general	\bput forward\b	propose	tone	口语化动词短语
+general	\bmake sure\b	ensure	tone	口语化动词短语
+general	\bshow up\b	appear	tone	口语化动词短语
+general	\bgo up\b	increase	tone	口语化动词短语
+general	\bgo down\b	decrease	tone	口语化动词短语
+general	\bvery\s+		tone	程度副词不增加信息量，删去后命题不变
+general	\breally\s+		tone	口语强调，删去后命题不变
+general	\bextremely\s+		tone	程度副词不增加信息量，删去后命题不变
+general	\bquite\b\s*		tone	程度副词不增加信息量
+general	\bbasically\b\s*		tone	口语填充词
+general	\bactually\b\s*		tone	口语填充词
+general	^Clearly,\s*		tone	clearly 预设结论强度，删去
+general	\b(data|results|evidence|findings) clearly\s+	\1 	tone	clearly 预设结论强度，删去后由数据本身说话
+general	\bdemonstrates? conclusively\b	indicates	tone	单篇数据不能 conclusive
+general	\bconclusively (?:demonstrated|shown|proved)\b	indicated	tone	单篇数据不能 conclusive
+general	\bis proven\b	is supported	tone	prove 降级为 support
+general	\bwe prove\b	we show	tone	prove 降级为 show
+general	\bdata sets\b	datasets	term	data set 统一为 dataset
+general	\bdata set\b	dataset	term	data set 统一为 dataset
+general	\bet al\b(?!\.)	et al.	punctuation	et al. 缺少句点
+general	\be\.g\b(?!\.)	e.g.	punctuation	e.g. 缺少句点
+general	\bi\.e\b(?!\.)	i.e.	punctuation	i.e. 缺少句点
+general	\b(was|were|is|are|has been|have been)\s+(?:measure)\b	\1 measured	grammar	be + 过去分词：measure 应为 measured
+general	\b(was|were|is|are|has been|have been)\s+(?:conduct)\b	\1 conducted	grammar	be + 过去分词：conduct 应为 conducted
+general	\b(was|were|is|are|has been|have been)\s+(?:perform)\b	\1 performed	grammar	be + 过去分词：perform 应为 performed
+general	\b(was|were|is|are|has been|have been)\s+(?:test)\b	\1 tested	grammar	be + 过去分词：test 应为 tested
+general	\b(was|were|is|are|has been|have been)\s+(?:analy[sz]e)\b	\1 analyzed	grammar	be + 过去分词：analyze 应为 analyzed
+general	\bresults?\s+suggests\b	results suggest	agreement	复数主语 results 用 suggest
+general	\bdata\s+shows\b	data show	agreement	data 作复数用 show
+general	\bfindings?\s+indicates\b	findings indicate	agreement	复数主语 findings 用 indicate
+general	\b(result|study|experiment|test|coating|sample|figure|table)\s+show\b	\1 shows	grammar	第三人称单数主语搭配 shows
+general	\b(result|study|experiment|test|coating|sample)\s+cause\b	\1 causes	grammar	第三人称单数主语搭配 causes
+general	\b(samples|results|coatings|panels|values|measurements|tests|experiments)\s+was\b	\1 were	grammar	复数主语搭配 were
+general	\bdata\s+was\b	data were	grammar	data 作复数搭配 were
+general	\bIt can be seen that\s+		structure	It can be seen that 为冗余外壳
+general	\bThere are many factors that affect\b	Many factors affect	structure	There are ... that 冗赘，改为直接主谓
+general	\band so on\b		tone	and so on 语义空泛，删去不影响命题
+general	\b(solution|treatment|process|method|approach|addition|film|layer|mixture)\s+(cause|show|improve|increase|decrease|provide|lead|result)\b	\1 \2s	grammar	单数主语搭配第三人称单数动词
+general	(?m)^(Although\b[^.]*?),\s*but\s+	\1, 	grammar	Although 已表让步，but 冗余且不合英语句法
+general	\bAlthough\b([^.]{6,200}?),\s*but\s+	Although\1, 	grammar	Although 已表让步，but 冗余
+general	\bBecause\b([^.]{6,200}?),\s*so\s+	Because\1, 	grammar	Because 已表原因，so 冗余
+general	\bSince\b([^.]{6,200}?),\s*(?:so|therefore)\s+	Since\1, 	grammar	Since 已表原因，so/therefore 冗余
+general	\bnot only\b([^.]{0,120}?)\bbut\b(?!\s+also)	not only\1but also	grammar	not only 应与 but also 配对
+general	\b(?:informations|equipments|researches|literatures|softwares|hardwares|advices|evidences|knowledges|furnitures|machineries)\b	<function <lambda> at 0x00000203A08111C0>	grammar	不可数名词不加复数
+general	\bexperiments? results\b	experimental results	grammar	名词作定语用形容词形式 experimental
+general	\bexperiments? data\b	experimental data	grammar	名词作定语用形容词形式 experimental
+general	\bThe number of ([^.]{2,60}?) are\b	The number of \1 is	agreement	the number of 作主语为单数，谓语用 is
+general	\bA number of ([^.]{2,60}?) is\b	A number of \1 are	agreement	a number of + 复数名词作主语，谓语用 are
+general	\bOne of the ([^.]{2,60}?) are\b	One of the \1 is	agreement	one of + 复数名词作主语，谓语用 is
+general	\bcan not\b	cannot	grammar	cannot 为规范拼写
+general	\bmore and more\b	increasingly	register	口语化递进
+general	\bdifferent kinds of\b	various	register	冗赘
+general	\bIn my opinion,?\s*		register	学术写作避免第一人称主观引入
+general	\bI think that\b	We suggest that	register	第一人称口语化
+general	\bAs we all know,?\s*		register	预设读者共识，删去
+general	\bIt is well known that\s*		structure	套话，删去后命题不变
+general	\bwe can see that\s*		structure	冗余外壳，删去
+general	\bfirstly\b	first	structure	序数副词用 first
+general	\bsecondly\b	second	structure	序数副词用 second
+general	\bthirdly\b	third	structure	序数副词用 third
+general	\bThe reason is (?:because|that)\b	The reason is that	grammar	the reason is because 重复表原因
+general	\bin nowadays\b	today	grammar	nowadays 不与 in 连用
+general	\bmore better\b	better	grammar	比较级重复
+general	\bmost easiest\b	easiest	grammar	最高级重复
+general	\bin the world of today\b	today	structure	冗赘
+general	\bhas been widely used in many fields\b	is widely used	structure	范围空泛且冗赘
+general	\bplays? a (?:very )?(?:important|key|critical) role\b	is central	tone	plays a role 为弱断言套话
+general	\b(?:is|are) very (?:good|effective)\b	is effective	tone	very 不增加信息量
+general	[ \t]{2,}	 	punctuation	多余连续空格
+general	\s+([,.;:!?])	\1	punctuation	标点前不应有空格
+general	([,;:])(?=[A-Za-z])	\1 	punctuation	标点后应有空格

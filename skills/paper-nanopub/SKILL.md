@@ -24,6 +24,17 @@ Split a paper into atomic, checkable assertions and bind each one to its minimal
 
 不适用：与文献无关的任务、纯图片问答、需要联网检索的任务。
 
+### 该触发 / 不该触发
+
+判据是**用户要的东西是不是本 Skill 的产物**，不是句子里有没有出现「论文」「引言」这些词。
+下面左列该触发，右列不该触发——误触发比不触发更糟，因为它会悄悄改掉别人没让改的东西。
+
+| 该触发 | 不该触发（交回普通对话） |
+|---|---|
+| 把这条结论做成 nanopublication：assertion / provenance / 前提 | 「把参考文献排成 GB/T 7714」——格式问题 |
+| 把论文拆成可独立引用、可反驳的最小断言 | 「写个综述」——综述不是断言 |
+| 要能机器读的断言，且每条都能回到原文一句 | 「解释一下这个概念」——概念解释 |
+
 ## 输入
 
 | 位置 | 内容 |
@@ -242,6 +253,20 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
 
+## 与基础 Agent 的差异
+
+判据不是「更聪明」，而是**这里有一件基础 Agent 稳定做不到的事**，并且能在产物里指出来。
+下面每一条都给了验证位置——指不出来的不算差异。
+
+| 能力 | 在哪验证 |
+|---|---|
+| **三段式断言** | assertion / premise / por 分开写：前提是被引句的限定条件，方法材料取原句点名的仪器与操作 |
+| **可反驳** | 每条断言都能被单句原文支持或推翻，不做跨段概括 |
+| **缺口降级** | 缺 premise 或 por 时状态降 `partial` 并写清缺哪一段，不凑满 |
+
+哪些**不是**本 Skill 的差异，也一并说清：不联网检索、不替用户判断研究价值、
+不在材料缺失时补数据、不做跨文献综述。「没做」比「硬做」更接近可信。
+
 ## 异常处理
 
 | 情况 | 处置 |
@@ -258,10 +283,12 @@ python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/p
 
 ```
 SKILL.md
+README.md                      # 安装 / 用法 / 复用 / 限制 / 维护
 environment/resources.yaml     # 依赖与预置运行时说明
 scripts/run.py                 # 入口
 scripts/compose_all.py         # 题型组装
 scripts/verify.py              # 事后核验
+scripts/ab.py                  # 对照两次运行，出 ab_report.md
 scripts/pk/                    # paperkit 内核（解析、版面、证据、结果）
 examples/case.example.json     # 最小输入示例（示例，非正式案例）
 examples/result.example.json   # 示意输出（示例，非正式案例）

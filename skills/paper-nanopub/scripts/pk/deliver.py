@@ -3212,6 +3212,57 @@ def _fix_sv_agreement(text: str) -> Tuple[str, List[Dict[str, str]]]:
     return out, changes
 
 
+def _rules_dir() -> str:
+    """Where `rules/edits.tsv` lives, relative to the installed package.
+
+    `deliver.py` sits at `<skill>/scripts/pk/deliver.py`, so the package root is
+    three levels up.  `PK_RULES_DIR` overrides it for experiments.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.environ.get("PK_RULES_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(here)), "rules")
+
+
+_RULE_CACHE: Optional[Dict[str, List[Tuple[str, str, str, str]]]] = None
+
+
+def rule_tables() -> Dict[str, List[Tuple[str, str, str, str]]]:
+    """The two edit tables, read from `rules/edits.tsv` when it is there.
+
+    Shipping the 227 rules as data is the point: another team can add a rule to
+    their own field's usage without touching 360KB of Python, and a reviewer can
+    diff the shipped table against the behaviour.  The constants stay as the
+    fallback so a package that lost the file still polishes the same way.
+    """
+    global _RULE_CACHE
+    if _RULE_CACHE is not None:
+        return _RULE_CACHE
+    tables: Dict[str, List[Tuple[str, str, str, str]]] = {}
+    path = os.path.join(_rules_dir(), "edits.tsv")
+    if os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh, delimiter="\t"))
+            for row in rows[1:]:                       # skip the header
+                if len(row) < 5:
+                    continue
+                scope, rx, repl, kind, reason = row[:5]
+                if not rx:
+                    continue
+                try:
+                    re.compile(rx)
+                except re.error:
+                    continue                            # a broken row must not
+                tables.setdefault(scope, []).append(   # take the run down
+                    (rx, repl, kind, reason))
+        except OSError:
+            tables = {}
+    if not tables:
+        tables = {"polish": list(POLISH_RULES), "general": list(GENERAL_EDIT_RULES)}
+    _RULE_CACHE = tables
+    return tables
+
+
 def _polish_apply(text: str, first_person: Optional[bool] = None
                   ) -> Tuple[str, List[Dict[str, str]]]:
     """Apply the edit tables to one sentence.
@@ -3223,7 +3274,8 @@ def _polish_apply(text: str, first_person: Optional[bool] = None
     changes = []
     seen = set()
     original_started_upper = bool((text or "").lstrip()[:1].isupper())
-    for table in (POLISH_RULES, GENERAL_EDIT_RULES):
+    tables = rule_tables()
+    for table in (tables.get("polish") or [], tables.get("general") or []):
         for rx, repl, kind, reason in table:
             matches = list(re.finditer(rx, text, re.I))
             if not matches:

@@ -18,6 +18,7 @@
 | `scripts/ab.py` | 对照两个输出目录，出 `ab_report.md` | 是（不依赖本 Skill 的产物格式） |
 | `examples/` | `case.example.json` → `result.example.json` 的接口示意 | 是（改字段名就能当模板） |
 | `environment/resources.yaml` | 本包的运行依赖声明 | 是 |
+| `rules/edits.tsv` | 227 条改稿规则（正则 / 替换 / 类型 / 理由），运行时真读这张表 | 是（改表即改行为） |
 
 ## 三十秒跑通
 
