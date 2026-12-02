@@ -223,6 +223,19 @@ poppler，缺什么会在 `run.log` 和 `coverage.json` 里写明，不会静默
 本 Skill 不自报基准分数：平台固定案例的结果才是判据，自己编的数字不算证据。
 可复核的只有三样——产物文件、`run.log`、以及 `verify.py` 的 `independent` 段。
 
+两边的产物都落地之后，用同一个脚本把差异算出来，而不是口头比较：
+
+```bash
+# control = 不加载本 Skill 的那次运行；skill = 加载本 Skill 的那次运行
+python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/paper.txt
+```
+
+`ab.py` 在**同一段代码**下重算六个计数器——契约字段已填数、可回查证据条数、块级定位数、
+字符覆盖率、源文件数字被保留数、引用编号被保留数——写成 `ab_report.md`，
+并逐项判「A 更好 / B 更好 / 持平」。它只比数量与守恒，不比文风；
+报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
+不要读成「没丢」。
+
 ## 异常处理
 
 {failure}
@@ -360,6 +373,76 @@ def write_resources(dest: str) -> None:
         fh.write(COMMON_ENV)
 
 
+README = """# {title} — {challenge}
+
+{desc_zh}
+
+- 版本：1.0.0 · 许可：MIT
+- 上游：{url}
+- 运行：Python 3.9+，只用标准库；装 `pymupdf` 最好，没有就自动降级
+- 适用：{short}
+
+## 目录
+
+| 路径 | 是什么 | 能不能单独拿走 |
+|---|---|---|
+| `SKILL.md` | 完整说明：触发条件、流程、输出字段、异常处理 | 是（Agent 读这一份就够） |
+| `scripts/run.py` | 一条命令跑完解析与组包 | 是 |
+| `scripts/pk/` | 核心实现，纯 Python、无网络 | 是（`import pk` 即可单独调用） |
+| `scripts/verify.py` | 事后自检：重开源文件复核证据与字符账本 | 是 |
+| `scripts/ab.py` | 对照两个输出目录，出 `ab_report.md` | 是（不依赖本 Skill 的产物格式） |
+| `examples/` | `case.example.json` → `result.example.json` 的接口示意 | 是（改字段名就能当模板） |
+| `environment/resources.yaml` | 本包的运行依赖声明 | 是 |
+
+## 三十秒跑通
+
+```bash
+cd "$(dirname "$0")"                      # 本包根目录
+python3 scripts/run.py --probe            # 先看这台机器有什么
+python3 scripts/run.py --input /input --out /app/output
+python3 scripts/verify.py --out /app/output --kind {verify_kind}
+```
+
+需要模型自己写文字时（翻译、润色、写作类），把文字写进 `fill.json` 再跑一遍：
+`python3 scripts/run.py --input /input --out /app/output --fill /app/output/fill.json`
+产物里会标出哪几段是模型写的、哪几段是从源文件抽的。
+
+## 想验证「加了它比不加好」
+
+```bash
+python3 scripts/ab.py --base out_base --skill out_skill --source /input/paper.txt
+```
+
+六个计数器（契约字段、证据条数、块级定位、字符覆盖率、数字守恒、引用守恒）在两个目录上
+用同一段代码重算，结果写进 `ab_report.md`。**它只比数量与守恒，不比文风**；
+报告末尾会主动列出「这份报告不能证明什么」，别把「—」读成「没丢」。
+
+## 已知限制
+
+- 不联网检索，材料之外的事实一律不补。
+- 没有 OCR 引擎时，扫描页标 `unreadable` 而不是猜内容。
+- 压缩包/加密文档不支持，会直接报错退出而不是产出半份结果。
+- 单次预算按题面：64 次模型请求、900 秒、单次回答 16384 token。
+
+## 维护
+
+改动走仓库 `core/`，`python3 tools/build_skills.py` 重新盖章到十个包；
+变更记录见仓库根的 `CHANGELOG.md`，本包 `scripts/` 与 `core/` 逐字一致。
+"""
+
+
+def write_readme(out: str, skill: dict) -> None:
+    url = ("https://github.com/liang-92/bohrium-campus-skills/tree/main/skills/%s"
+           % skill["slug"])
+    short = (skill.get("when") or [""])[0]
+    with open(os.path.join(out, "README.md"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(README.format(
+            title=skill["title"], challenge=skill["challenge"],
+            desc_zh=(skill.get("description_zh") or "").replace("中文触发：", ""),
+            url=url, short=short or "见 SKILL.md 的「触发条件」",
+            verify_kind=skill["mode"]))
+
+
 def build_one(skill: dict, root: str) -> dict:
     out = os.path.join(root, "skills", skill["slug"])
     os.makedirs(os.path.join(out, "scripts"), exist_ok=True)
@@ -390,6 +473,9 @@ def build_one(skill: dict, root: str) -> dict:
                         os.path.join(root, "core", "compose_all.py"),
                         os.path.join(out, "scripts", "compose_all.py"))
     shutil.copy2(os.path.join(root, "core", "verify.py"), os.path.join(out, "scripts", "verify.py"))
+    # Ships with every package: the only way to answer "did the Skill actually
+    # help?" without taking the author's word for it.
+    shutil.copy2(os.path.join(root, "core", "ab.py"), os.path.join(out, "scripts", "ab.py"))
 
     with open(os.path.join(out, "SKILL.md"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(render_md(skill))
@@ -398,6 +484,7 @@ def build_one(skill: dict, root: str) -> dict:
         fh.write("SKILL.md\n")
     write_resources(os.path.join(out, "environment"))
     write_examples(os.path.join(out, "examples"), skill, root)
+    write_readme(out, skill)
 
     # the package carries its own profile so `run.py` needs no flags
     with open(os.path.join(out, "scripts", "profile.txt"), "w", encoding="utf-8", newline="\n") as fh:

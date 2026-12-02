@@ -229,6 +229,19 @@ python3 scripts/run.py --input /input --out /app/output --profile nanopub
 本 Skill 不自报基准分数：平台固定案例的结果才是判据，自己编的数字不算证据。
 可复核的只有三样——产物文件、`run.log`、以及 `verify.py` 的 `independent` 段。
 
+两边的产物都落地之后，用同一个脚本把差异算出来，而不是口头比较：
+
+```bash
+# control = 不加载本 Skill 的那次运行；skill = 加载本 Skill 的那次运行
+python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/paper.txt
+```
+
+`ab.py` 在**同一段代码**下重算六个计数器——契约字段已填数、可回查证据条数、块级定位数、
+字符覆盖率、源文件数字被保留数、引用编号被保留数——写成 `ab_report.md`，
+并逐项判「A 更好 / B 更好 / 持平」。它只比数量与守恒，不比文风；
+报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
+不要读成「没丢」。
+
 ## 异常处理
 
 | 情况 | 处置 |
