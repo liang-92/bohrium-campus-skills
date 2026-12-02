@@ -40,3 +40,6 @@ trace/*
 !trace/README.md
 !trace/round2-steps.jsonl
 *.zip
+
+# scratch: downloaded pages, attempt dumps, platform probes
+.tmp/
