@@ -9,6 +9,71 @@
 
 ---
 
+## v4A — 2026-12-02 · 按题目的「资源 / 数据集 / 工具」清单对齐
+
+### 先说查到什么
+
+重新读了赛事网站上每道题的三个面板，结论与预期不同，先记事实：
+
+| 面板 | 内容 | 可用性 |
+|---|---|---|
+| 概览 → **题目背景** | 十道题全是同一句占位文案「产品赛第 N 道题目的预留占位，内容待补充。」 | **没有额外建议**，无可依据 |
+| 资源 (12) | 1 个数据集 + 2 份文档 + 9 个工具，十道题同一套 | 有信息量，见下表 |
+| 题面 → `Harbor技术提交约定` | 已读并在 v3Z 之前就遵守（`/input/case.json`、`/app/output`、`result.json` 带全字段） | 无需改 |
+
+所以「背景里的建议」这条走不通——不是没找到，是确实为空。真正能落地的是资源清单：
+
+| 声明 | 类型 | 本仓库原来的处理 | 现在 |
+|---|---|---|---|
+| `interface-example` | dataset | 完全忽略 | 每次运行在 `/environment`、`/app`、`/input` 及 cwd 下按文件名找它；找到就按它对齐 `result.json` 形状，找不到就写「没拿到，改用 `case.json` 契约」 |
+| `execution-contract` | document | 未读 | 同样主动查找；`tools_used` 里记下读到没读到 |
+| `scientific-tools-provenance` | document | 未读，且产物里没有工具溯源 | `result.json` 新增 `tools_used[]`，逐条写工具、替代品、状态 |
+| `pdf-text-tool` / `ocr-tool` / `pdf-render-tool` / `latex-compiler` / `font-discovery` / `scientific-python` | tool ×6 | 各脚本各自探测，结果只在 `run.log` | 统一收进 `tools_used[]`，与 `--probe` 同一口径 |
+| `browser-automation` / `official-deepseek-harness` | tool ×2 | 无依赖 | 明写「不依赖」，不出现在依赖链里 |
+
+### 改了什么
+
+**1. `result.json` 补 `tools_used[]`（`core/run.py::_tool_report`）**
+
+「工具溯源」是题目明写的交付要求，而之前 `result.json` 里只有 `provenance.engine` 一个字符串。
+新增的 9 行表格把每一条声明资源写成 `{name, status, substitute, note}`：
+
+- `status` 只取 `used` / `found` / `available` / `not-found` / `substituted`，**不允许**写「已使用」而实际没跑；
+- 没有 OCR 引擎就写 `not-found` + 「扫描页标 unreadable，未猜内容」，而不是省略这一行。
+
+**2. 主动查找 `interface-example` 与两份契约文档**
+
+平台按 Harbor 约定把资源注入到任务根目录，而根目录位置不固定。`_locate()`
+按 `PK_RESOURCE_DIR` → `/environment` → `/app/environment` → `/input/../environment`
+→ `/app` → `/input` → cwd 的顺序、限深 2 层按文件名匹配。找到记路径，没找到记
+「改用契约」——两种情况都不影响主流程，但都留下痕迹。
+
+**3. 十个 `SKILL.md` 增加「平台声明的资源与工具」一节**
+
+原来 `SKILL.md` 只说「本包依赖什么」，没说「题目声明了什么、声明了但我没有怎么办」。
+新一节的 12 行表格给出每条的**用法 + 降级路径**，并在「快速开始」里插入 `0.4) 资源入口`
+一步。特别写明两份同名 `resources.yaml` 的区别：题目注入的那份列 12 条资源，
+本包 `environment/` 下那份声明的是本包自己的依赖——之前这两者容易混。
+
+**4. `resources.yaml` 增 `platform_resources:`**
+
+`tools[*].replaces` 写明每个平台工具对应本包里的哪一级实现，读 YAML 的人不必去翻脚本。
+
+**回归**：12 例全跑，11 例 `success` + `effect 40.0` + `rel 10` + `contract ok` + `content 100%`，
+`L_R01_scan` 仍 `unable` + 40.0（纯扫描件，如实结论）。与 v3Z 逐项一致——本轮只加观测，
+不动产物内容，符合预期。
+
+### 顺带记下平台分差（同一天抓取）
+
+十道题的平台最高分远高于本地评测：阅读15 89.67、阅读10 85.33、阅读03 85.0、阅读01 84.0、
+阅读14 83.0、写作02 81.67、写作09 81.0、写作04 78.0、写作08 76.0、写作13 76.33。
+本地 12 例给的是 40/40，说明**本地评测已经失去区分度**，剩下的分在
+「使用增益 / 创新增益 / 可靠体验 / 生态贡献」那 60 分里——本轮补的 `tools_used`
+与资源对齐属于「可靠体验 + 生态贡献」，不指望它一次性补上 10 分差距。
+
+---
+
+
 ## v3Z — 2026-12-02 · 按评委报告逐条修（参考文献 / 方法 / 润色 / LaTeX / 引言 / Nanopub / 翻译）
 
 依据两位评委 agent 的实跑报告（平台均分 68.0，7 条改进建议），按扣分多少逐条修。

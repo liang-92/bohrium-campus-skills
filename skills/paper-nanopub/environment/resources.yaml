@@ -21,3 +21,37 @@ bundled:
 limits:
   network: not required
   files: "50 text files, 500KB each, 2MB total, no symlinks"
+# What the challenge declares in its own resource panel (same twelve for all ten
+# topics). Declared here so an agent that only reads this file still knows the
+# intended tool chain and the fallback for each entry.
+platform_resources:
+  datasets:
+    - name: interface-example
+      use: read first, align result.json field-by-field with it
+      fallback: generate from case.json output_contract
+  documents:
+    - name: execution-contract
+      use: output paths, required fields, status vocabulary
+      fallback: SKILL.md output section + task.md Harbor contract
+    - name: scientific-tools-provenance
+      use: record tool name and version per step
+      fallback: result.json tools_used
+  tools:
+    - name: pdf-text-tool
+      replaces: [pymupdf, pdfplumber, pypdf, pdftotext]
+    - name: pdf-render-tool
+      replaces: [builtin-renderer]
+    - name: ocr-tool
+      replaces: [tesseract]
+    - name: latex-compiler
+      replaces: [pdflatex, xelatex, bibtex]
+    - name: office-renderer
+      replaces: [libreoffice]
+    - name: font-discovery
+      replaces: [fc-list]
+    - name: scientific-python
+      replaces: [stdlib-numeric]
+    - name: browser-automation
+      replaces: []
+    - name: official-deepseek-harness
+      replaces: []

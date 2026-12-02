@@ -33,6 +33,33 @@ Audit and rebuild reference lists: parse entries, map in-text citations, detect 
 | `/input/*.pdf` | 原始论文（无预抽取文本层）|
 | `/input/*` | 其他材料：docx / tex / bib / csv / json / md |
 
+## 平台声明的资源与工具
+
+本题在「资源」面板里声明了 **1 个数据集 + 2 份文档 + 9 个工具**（十道题同一套）。
+这些不是装饰：运行时的资源入口是 `environment/resources.yaml`，先读它再动手。
+
+> 注意区分两份同名文件：**题目给的那份在任务根目录**（由平台注入，列的是下面这 12 条）；
+> **本 Skill 自带的那份在本包 `environment/` 下**，声明的是本包自己的运行依赖。不要看错。
+
+| 声明 | 类型 | 怎么用 | 缺了怎么办 |
+|---|---|---|---|
+| `interface-example` | dataset | **接口示例**：先读它，按它的字段形状对齐 `result.json`（键名、层级、状态位口径），再开始解析 | 退回 `case.json` 的 `output_contract` 逐字段生成，`field_status` 记 `"method": "contract"` |
+| `execution-contract` | document | 执行契约：产物路径、必需字段、`status` 取值、溯源要求 | 按本页「输出」一节与题面的 `Harbor技术提交约定` 执行 |
+| `scientific-tools-provenance` | document | 工具溯源：要求说明用了哪个工具/版本、结果能否复现 | 在 `result.json` 的 `tools_used` 里逐条写引擎名与版本，不省略 |
+| `pdf-text-tool` | tool | 取文字层（等价 PyMuPDF / `pdftotext`） | 内置 `pymupdf → pdfplumber → pypdf → pdftotext` 四级链已兜底，只记实际命中哪一级 |
+| `pdf-render-tool` | tool | 渲染页面位图：校对图注、核对扫描页 | 用内置渲染；完全不可用则跳过图注裁切，图注文字照抄并在 `uncertainty` 注明「未做像素核对」 |
+| `ocr-tool` | tool | 无文字层、或文字层是私用区码点时识别 | 退化到 `tesseract`；两者都没有 → 该页标 `unreadable`，**不猜内容** |
+| `latex-compiler` | tool | 编译 `.tex` 验证可编译性 | 只做七项静态检查，并写明「未编译」——不要声称编译通过 |
+| `office-renderer` | tool | docx / pptx → PDF/PNG 预览 | 交付可编辑源文件 + 明确写「本环境无预览」，不伪造影印件 |
+| `font-discovery` | tool | 查可用中文字体（CJK 排版、缺字回退） | `fc-list :lang=zh`；仍无则用 `ctex` 默认字体并把字体名写进 `uncertainty` |
+| `scientific-python` | tool | 数值/统计复算 | 纯标准库实现同样算法，结果逐项对得上，不降低精度 |
+| `browser-automation` | tool | 需要打开本地 HTML 预览时 | 不依赖：产物以落盘文件为准 |
+| `official-deepseek-harness` | tool | 官方 harness 运行环境 | 无影响：`scripts/` 只用标准库 |
+
+**先探测，再降级**：`--probe` 会把实际拿到的引擎、OCR、TeX、字体打印出来并留在 `run.log`。
+声明里有、机器上没装，就按上表降级，并把「缺什么、降到哪一级」写进 `uncertainty`——
+不要假装用了一个不存在的工具，那会在复核时立刻露出来。
+
 ## 快速开始
 
 **先定位本 Skill 的安装目录**。评测环境把它装在 `/skills/weekly-skill`，本地可能在别处，
@@ -45,6 +72,12 @@ SKILL_DIR=/skills/weekly-skill
   find /skills /app /workspace /opt -maxdepth 5 -name SKILL.md 2>/dev/null | head -1 | xargs -r dirname
 )"
 cd "$SKILL_DIR" || exit 1
+
+# 0.4) 资源入口：题目注入的那份 resources.yaml（任务根目录，不是本包 environment/ 里的那份）
+#      读它确认 interface-example / execution-contract / 工具是否真的在
+for p in /environment/resources.yaml /app/resources.yaml /input/../environment/resources.yaml; do
+  if [ -f "$p" ]; then echo "== $p"; cat "$p"; break; fi
+done
 
 # 0.5) 环境探测：装了哪些引擎/OCR。缺了会降级，脚本不假设任何东西存在
 python3 scripts/run.py --probe
