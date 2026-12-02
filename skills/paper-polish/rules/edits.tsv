@@ -199,7 +199,7 @@ general	\bAlthough\b([^.]{6,200}?),\s*but\s+	Although\1, 	grammar	Although 已�
 general	\bBecause\b([^.]{6,200}?),\s*so\s+	Because\1, 	grammar	Because 已表原因，so 冗余
 general	\bSince\b([^.]{6,200}?),\s*(?:so|therefore)\s+	Since\1, 	grammar	Since 已表原因，so/therefore 冗余
 general	\bnot only\b([^.]{0,120}?)\bbut\b(?!\s+also)	not only\1but also	grammar	not only 应与 but also 配对
-general	\b(?:informations|equipments|researches|literatures|softwares|hardwares|advices|evidences|knowledges|furnitures|machineries)\b	<function <lambda> at 0x00000203A08111C0>	grammar	不可数名词不加复数
+general	\b(?:informations|equipments|researches|literatures|softwares|hardwares|advices|evidences|knowledges|furnitures|machineries)\b	<function <lambda> at 0x0000022FC34011C0>	grammar	不可数名词不加复数
 general	\bexperiments? results\b	experimental results	grammar	名词作定语用形容词形式 experimental
 general	\bexperiments? data\b	experimental data	grammar	名词作定语用形容词形式 experimental
 general	\bThe number of ([^.]{2,60}?) are\b	The number of \1 is	agreement	the number of 作主语为单数，谓语用 is

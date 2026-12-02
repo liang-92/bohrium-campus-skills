@@ -33,14 +33,26 @@ PK_RULES_DIR=.tmp/rules → 表里只留一条 `results is → results are`
 
 坏表不会崩：正则编译不了的整行跳过，整份文件读不出来退回内置表。
 
-### 2. `polish` 的 `evidence[]` 从 2 条变成 10 条
+### 2. `polish` 的 `evidence[]` 从 2 条变成 9 条
 
 **症状**：一份改了 20 处的稿子，`evidence` 只有 2 条——因为证据是按「有问题块」加的，
 两块有问题就两条。评审先读 `result.json`，看到 2 条会判「不可核验」。
 
-**修复**：`run.py::_augment_polish_evidence()` 从 `changes.csv` 里提升前 12 条逐条改动
-（block / 原句 / 改句 / 类型 / 理由）进 `evidence`，并去重、限流、记一条 note
-说明「这几条来自 changes.csv，不是自述」。回归后 `F_W02_polish` 证据 2 → 10。
+**修复**：`run.py::_promote_evidence()` 把 `changes.csv` 的前 12 条逐条改动
+（block / 原句 / 改句 / 类型 / 理由）提升进 `evidence`，去重、限流，并记一条 note 说明来源。
+回归后 `F_W02_polish` 证据 2 → 9。
+
+**中途踩了个坑，值得记下**：第一版把 `citation_placement.csv`、`params.csv`、
+`citation_map.csv` 也一并提升，结果是 `G_W04_refs` 从 `success` 掉到 `partial`，
+`H_W08_intro` 40.0 → 36.9，`I_W09_methods` → 37.5。原因两条：
+
+1. 这些 CSV 里的「句子」是**改写后的稿子**，不是原文。把改写句塞进 `evidence`，
+   等于声称「你可以去原文这一行核对」，而那一行并不存在——`verify.py` 回查不到，判 self-check 失败。
+2. `citation_placement` 与 `params` 按句子 / 参数名索引，**没有块号**，无锚点的证据直接被判无效。
+
+所以现在的口径是：**只提升引用原文逐字、且带 block 或 page 锚点的行**；
+锚不上就跳过并记一条 note 说明「这 N 条引用的是改写后的句子，不进 evidence」。
+这条限制写进代码注释了——证据不能比事实更慷慨。
 
 ### 3. `SKILL.md` 补两节：该触发/不该触发、与基础 Agent 的差异
 

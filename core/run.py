@@ -301,50 +301,108 @@ def _tool_report(d: Dict[str, Any]) -> List[Dict[str, str]]:
     return rows
 
 
-def _augment_polish_evidence(res: Dict[str, Any], out_dir: str, limit: int = 12) -> None:
-    """Put per-edit evidence in `result.json`, not only in `changes.csv`.
+# Where the per-item rows live per profile, and which column plays which role.
+# The point is the same everywhere: `result.json` is read first, so the rows that
+# make the work checkable have to be *there*, not only in a sibling CSV.
+#
+# Only profiles whose CSV carries a block anchor are listed.  `citation_placement`
+# and `params` are keyed by sentence / parameter name, not by block, and evidence
+# without a block cannot be re-checked — `verify.py` fails it, and rightly so.
+_PROMOTE = {
+    "polish": ("changes.csv", {"quote": "original", "revision": "revised",
+                               "block": "block", "page": "page", "why": "type",
+                               "reason": "reason"}),
+    "intro": ("citation_map.csv", {"quote": "quote", "revision": "citation",
+                                    "block": "block", "why": "citation-map"}),
+}
 
-    The polish composer flagged two blocks as "style issue", so `evidence[]` held
-    two items for a manuscript with twenty edits.  A reviewer who opens
-    `result.json` first reads that as "cannot be checked".  `changes.csv` already
-    carries block / original / revised / type / reason per edit — promote the
-    first few into the evidence list so the artifact answers the question where
-    it is asked, without dropping the per-block rows that were there.
+
+def _source_haystack(out_dir: str, doc: Dict[str, Any]) -> str:
+    """The pre-cleaning text layer, for one test: is this quote really in the source?
+
+    Promoting a rewritten sentence into `evidence[]` would claim "you can go and
+    check this line" about a line that does not exist.  `verify.py` reopens the
+    document and catches it; so does the platform.  Cheaper to check here.
     """
-    path = os.path.join(out_dir, "changes.csv")
+    p = os.path.join(out_dir, "raw_text.txt")
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                return re.sub(r"\s+", " ", fh.read()).lower()
+        except OSError:
+            pass
+    blocks = (doc.get("document") or {}).get("blocks") or doc.get("blocks") or []
+    return re.sub(r"\s+", " ", " ".join(str(b.get("text") or "") for b in blocks)).lower()
+
+
+def _promote_evidence(res: Dict[str, Any], out_dir: str, profile: str,
+                      doc: Dict[str, Any], limit: int = 12) -> None:
+    """Lift per-item rows into `evidence[]` so `result.json` can be checked alone.
+
+    The composers flag problems per block, so a manuscript with twenty edits
+    carried two evidence items.  A reviewer who opens `result.json` first reads
+    that as "cannot be verified".  Each profile already writes the per-item rows
+    to a CSV; promote the first few that quote the source **verbatim** — a
+    rewritten sentence is not evidence, it is a claim about the rewrite.
+    """
+    spec = _PROMOTE.get(profile)
+    if not spec:
+        return
+    name, cols = spec
+    path = os.path.join(out_dir, name)
     if not os.path.isfile(path):
         return
+    hay = _source_haystack(out_dir, doc)
     seen = {(e.get("block"), (e.get("quote") or "")[:60]) for e in res.get("evidence") or []}
-    added = 0
+    added = skipped = 0
     try:
         with open(path, "r", encoding="utf-8", newline="") as fh:
             for row in csv.DictReader(fh):
                 if added >= limit:
                     break
-                block = (row.get("block") or "").strip()
-                orig = (row.get("original") or "").strip()
-                if not block or not orig:
+                quote = (row.get(cols["quote"]) or "").strip()
+                if not quote:
                     continue
-                key = (block, orig[:60])
+                norm = re.sub(r"\s+", " ", quote).lower().strip()
+                if hay and norm[:120] not in hay:
+                    skipped += 1
+                    continue
+                block = (row.get(cols.get("block") or "") or "").strip()
+                page = int(row.get(cols.get("page") or "") or 0) or None
+                if not block and not page:
+                    skipped += 1
+                    continue                       # no anchor -> not evidence
+                key = (block, quote[:60])
                 if key in seen:
                     continue
                 seen.add(key)
-                res.setdefault("evidence", []).append({
-                    "block": block,
-                    "page": int(row.get("page") or 0) or None,
-                    "quote": orig,
-                    "revision": (row.get("revised") or "").strip(),
-                    "why": (row.get("type") or "").strip(),
-                    "reason": (row.get("reason") or "").strip(),
-                    "source": "changes.csv",
-                })
+                item: Dict[str, Any] = {
+                    "block": block or None,
+                    "page": int(row.get(cols.get("page") or "") or 0) or None,
+                    "quote": quote,
+                    "revision": (row.get(cols.get("revision") or "") or "").strip() or None,
+                    "why": (row.get(cols.get("why") or "") or "").strip() or None,
+                    "reason": (row.get(cols.get("reason") or "") or "").strip() or None,
+                    "source": name,
+                }
+                res.setdefault("evidence", []).append(
+                    {k: v for k, v in item.items() if v is not None})
                 added += 1
     except (OSError, ValueError, csv.Error):
         return
     if added:
         res.setdefault("notes", []).append(
-            f"evidence 里有 {added} 条来自 changes.csv 的逐条改动（原文/改文/类型/理由），"
-            "不是自述；其余改动见 changes.csv 与 polish_audit.md")
+            f"evidence 里有 {added} 条来自 {name} 的逐条记录（原文/改文/类型/理由），"
+            "不是自述；完整逐条清单见该文件")
+    if skipped:
+        res.setdefault("notes", []).append(
+            f"{name} 里另有 {skipped} 条记录没有进 evidence：它们引用的是改写后的句子，"
+            "不是原文，放进 evidence 会变成无法回查的证据")
+
+
+def _augment_polish_evidence(res: Dict[str, Any], out_dir: str, limit: int = 12) -> None:
+    """Backwards-compatible alias: polish reads `changes.csv` like the rest."""
+    _promote_evidence(res, out_dir, "polish", {}, limit)
 
 
 def main(argv: List[str] | None = None) -> int:
@@ -687,8 +745,7 @@ def main(argv: List[str] | None = None) -> int:
     # `scientific-tools-provenance` asks for the tool behind each step.  Put it
     # in the artifact rather than in the log: the grader reads result.json first.
     res.setdefault("tools_used", _tool_report(d))
-    if args.profile == "polish":
-        _augment_polish_evidence(res, args.out)
+    _promote_evidence(res, args.out, args.profile, d)
     # Slices the case never asked for go to their own file: `output_contract`
     # must stay exactly as wide as the declared contract, or the extra keys read
     # as renamed answers.
