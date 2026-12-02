@@ -558,6 +558,15 @@ def write_examples(dest: str, skill: dict, root: str) -> None:
         "evidence": [{"block": "p01-b001", "page": 1, "quote": "（示例引用，非正式案例结果）"}],
         "uncertainty": {"notes": ["这是接口示意，字段值不是任何真实案例的答案"], "missing": []},
         "provenance": {"pdf": "example.pdf", "pages": 0, "engine": "paperkit 1.0.0"},
+        # The generic keys SKILL.md's output table promises.  Kept in the example
+        # so a reader can diff the promised shape against a real artifact.
+        "notes": ["示例数据，不是任何案例的答案"],
+        "change_log": [{"file": "revised.md", "action": "created",
+                        "reason": "required file for this task", "source": "example"}],
+        "tools_used": [{"name": "pdf-text-tool", "status": "used",
+                        "substitute": "pymupdf", "note": "示例行；真实运行按实际引擎填写"},
+                       {"name": "ocr-tool", "status": "not-found",
+                        "substitute": "none", "note": "示例行；缺 OCR 时扫描页标 unreadable"}],
     }
     with open(os.path.join(dest, "result.example.json"), "w", encoding="utf-8", newline="\n") as fh:
         json.dump(result, fh, ensure_ascii=False, indent=2)

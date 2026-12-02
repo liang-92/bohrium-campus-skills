@@ -65,11 +65,21 @@ python3 scripts/run.py --input /input --out /app/output
 core/paperkit/        内核：PDF 后端、版面、结构、证据、结果
 core/compose_all.py   十种题型的组装器（纯规则，无网络）
 core/run.py           入口脚本（每个 Skill 里都有一份）
+core/ab.py            对照两次运行，出 ab_report.md（每个 Skill 里都有一份）
 tools/build_skills.py 从 core 生成十个独立 Skill 包
-skills/<slug>/        提交物：SKILL.md + scripts + environment + examples
+skills/<slug>/        提交物：SKILL.md + README + scripts + rules + environment + examples
 ```
 
 每个 `skills/<slug>/` 都是自包含的：平台只安装提交目录，所以 `scripts/pk/` 是内核的副本，不依赖仓库其他部分。十个包之间没有 import、没有共享运行时路径；可以单独复制、单独安装、单独运行。
+
+### 可以直接拿走用的东西
+
+| 资产 | 位置 | 拿走做什么 |
+|---|---|---|
+| 228 条改稿规则 | `skills/paper-polish/rules/edits.tsv` | 五列（scope/pattern/replacement/type/reason），`csv` 读进来逐条 `re.sub` 就是你的润色规则表；运行时真读这份文件，改表即改行为 |
+| 78 条英中术语 | `skills/paper-translate/rules/glossary.csv` | 两列对照，可以并进你自己的翻译记忆 |
+| 字符账本与版面审计 | `skills/paper-parse/scripts/verify.py` | 重开 PDF 复核引句、表格单元格、字符覆盖率，用来检查任何「抽完的文本」有没有丢字 |
+| A/B 计量 | `skills/*/scripts/ab.py` | 同一段代码在两个输出目录上重算十一行指标，出 `ab_report.md`；不依赖本仓库的产物格式 |
 
 ## 六、适用边界
 

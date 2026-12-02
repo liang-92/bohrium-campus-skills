@@ -56,5 +56,30 @@
     "pdf": "example.pdf",
     "pages": 0,
     "engine": "paperkit 1.0.0"
-  }
+  },
+  "notes": [
+    "示例数据，不是任何案例的答案"
+  ],
+  "change_log": [
+    {
+      "file": "revised.md",
+      "action": "created",
+      "reason": "required file for this task",
+      "source": "example"
+    }
+  ],
+  "tools_used": [
+    {
+      "name": "pdf-text-tool",
+      "status": "used",
+      "substitute": "pymupdf",
+      "note": "示例行；真实运行按实际引擎填写"
+    },
+    {
+      "name": "ocr-tool",
+      "status": "not-found",
+      "substitute": "none",
+      "note": "示例行；缺 OCR 时扫描页标 unreadable"
+    }
+  ]
 }

@@ -9,6 +9,28 @@
 
 ---
 
+## v4E — 2026-12-02 · 提交前的收尾审计（四处对不上的地方）
+
+提交前把十份材料当外部读者重读了一遍，只改「文档说 A、产物是 B」这类会被一眼看穿的地方，
+不动方法。
+
+1. **`verify.py --kind` 报的是参数、不是实际跑的检查**。原来 `--kind polish` 会跑 generic
+   那套，但报告的 `checked` 照样回显 `polish`——读报告的人会以为存在 polish 专用检查。
+   现在记录实际执行集：`"checked": "generic (polish)"`，`--kind` 的帮助也写明只分
+   `translate` 与 `generic` 两套。
+2. **`examples/result.example.json` 只有 7 个键，`SKILL.md` 的输出表承诺 7 个通用键**。
+   示例缺 `notes` / `change_log` / `tools_used`，读者照示例写就会漏。补齐，并标注是示例行。
+3. **`run.py` 里留着一个没人调用的别名** `_augment_polish_evidence`（v4C 重构的遗留）。
+   十个包里都有，属于死代码，删掉。
+4. **根 `README.md` 的目录树没提 `core/ab.py`、`rules/`、`README.md`**，新读者看不到可复用
+   资产在哪。补一张「可以直接拿走用的东西」表：228 条规则、78 条术语、字符账本审计、A/B 计量。
+
+**回归**：`_test/cases/run_cases.py` 18/18；`_eval` 12 例 11 个 `success` + `effect 40.0`，
+`L_R01_scan` 按设计 `unable`；`tools/build_skills.py` 重建后 `git diff` 为空（core 与
+十个包逐字一致）；包体 26–28 文件 / ≤924KB；`playground trace validate` 通过（6342 事件）。
+
+---
+
 ## v4D — 2026-12-02 · 全量修复审计清单（notes/parse/ab/tools/intro/refs/latex/methods/nanopub）
 
 **范围**：不新增题型，只修审计确认的“结构完整但内容错”的缺陷；`core/` 改完统一

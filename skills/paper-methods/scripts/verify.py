@@ -464,7 +464,10 @@ def check_generic(result: Dict[str, Any], doc: Dict[str, Any],
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="/app/output")
-    ap.add_argument("--kind", default="translate")
+    ap.add_argument("--kind", default="translate",
+                    help="translate (segment-level checks) or generic (block, contract, "
+                         "geometry); a profile name such as `polish` is accepted and "
+                         "runs the generic set, and the report says which set ran")
     ap.add_argument("--pdf", default="", help="PDF to reopen; defaults to doc.json's source path")
     args = ap.parse_args()
     res = load(os.path.join(args.out, "result.json"))
@@ -473,7 +476,12 @@ def main() -> int:
     payp = os.path.join(args.out, "payload.json")
     payload = load(payp) if os.path.exists(payp) else {}
     d = (doc or {}).get("document") or {}
-    problems = (check_translate(res, doc, payload) if args.kind == "translate"
+    # `--kind` used to accept anything and quietly run the generic set, so a
+    # caller asking for `polish` got generic checks while the report echoed
+    # "polish" back.  Say which set actually ran.
+    kind = (args.kind or "generic").strip().lower()
+    ran = "translate" if kind == "translate" else "generic"
+    problems = (check_translate(res, doc, payload) if ran == "translate"
                 else check_generic(res, doc, args.out))
     checks = {
         "geometry": audit_geometry(doc),
@@ -488,7 +496,8 @@ def main() -> int:
                     "verbatim_chars": d.get("verbatim_chars")},
     }
     independent = audit_independent(doc, args.pdf)
-    report = {"ok": not problems, "problems": problems[:60], "checked": args.kind,
+    report = {"ok": not problems, "problems": problems[:60],
+              "checked": ran if kind == ran else f"{ran} ({kind})",
               "checks": checks, "independent": independent}
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if not problems else 1

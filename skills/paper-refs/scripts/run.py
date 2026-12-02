@@ -431,11 +431,6 @@ def _promote_evidence(res: Dict[str, Any], out_dir: str, profile: str,
             "不是原文，放进 evidence 会变成无法回查的证据")
 
 
-def _augment_polish_evidence(res: Dict[str, Any], out_dir: str, limit: int = 12) -> None:
-    """Backwards-compatible alias: polish reads `changes.csv` like the rest."""
-    _promote_evidence(res, out_dir, "polish", {}, limit)
-
-
 def main(argv: List[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="run a weekly-skill on one case")
     ap.add_argument("--input", default="/input")
