@@ -592,15 +592,63 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 return True
         return False
 
-    blocks = [{"id": b["id"], "page": b["page"], "column": b.get("column"),
-               "section": sec_of(b), "type": b["type"], "text": b["text"],
-               "level": b.get("level"),
-               # decision evidence, so a reviewer can see *why* a block starts here
-               "bbox": b.get("bbox"), "order_rule": b.get("order_rule"),
-               "break_reason": b.get("break_reason"),
-               "hyphen_merged": bool(b.get("hyphen_merged")),
-               "text_raw_ref": "raw_text.txt"}
-              for b in d["blocks"] if not _is_table_fragment(b)]
+    # A body block can straddle a table's bbox: the first token is the last
+    # cell of the table ("3.0 Error bars come from..."), not the start of the
+    # sentence.  Strip only a leading token that is a cell value *and* whose
+    # block box intersects the table box; a legitimate sentence beginning with
+    # "3.0" elsewhere in the paper is left alone.
+    _cell_values = {
+        str(c).strip()
+        for _t in (d.get("tables") or [])
+        for _row in (_t.get("rows") or _t.get("data_rows") or [])
+        for c in _row
+        if str(c).strip()
+    }
+
+    def _strip_leading_cell(b: Dict[str, Any]) -> Dict[str, Any]:
+        text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()
+        if b.get("type") != "body" or not text:
+            return b
+        bb = b.get("bbox") or [0, 0, 0, 0]
+        page = int(b.get("page") or 0)
+        overlaps = False
+        for _t in (d.get("tables") or []):
+            if int(_t.get("page") or 0) != page or not _t.get("bbox"):
+                continue
+            rb = _t["bbox"]
+            if not (bb[2] < rb[0] or rb[2] < bb[0] or bb[3] < rb[1] or rb[3] < bb[1]):
+                overlaps = True
+                break
+        if not overlaps:
+            return b
+        removed = []
+        while True:
+            m = re.match(r"^(\d+(?:\.\d+)?)\s+(?=[A-Z(])", text)
+            if not m or m.group(1) not in _cell_values:
+                break
+            removed.append(m.group(1))
+            text = text[m.end():].lstrip()
+        if not removed:
+            return b
+        out = dict(b)
+        out["text_raw"] = b.get("text")
+        out["text"] = text
+        out["table_prefix_removed"] = removed
+        return out
+
+    blocks = [_strip_leading_cell(b) for b in (
+        {"id": b["id"], "page": b["page"], "column": b.get("column"),
+         "section": sec_of(b), "type": b["type"], "text": b["text"],
+         "level": b.get("level"),
+         # decision evidence, so a reviewer can see *why* a block starts here
+         "bbox": b.get("bbox"), "order_rule": b.get("order_rule"),
+         "break_reason": b.get("break_reason"),
+         "hyphen_merged": bool(b.get("hyphen_merged")),
+         "text_raw_ref": "raw_text.txt"}
+        for b in d["blocks"] if not _is_table_fragment(b))]
+    # doc.md is rendered from doc["document"]["blocks"], not from the local
+    # payload copy, so normalise the source list too.
+    d["blocks"] = [_strip_leading_cell(b) for b in d["blocks"]]
     # Axis labels and in-figure counters are PDF drawing text, not article
     # prose.  Keep them in the page map, but do not expose them as content
     # blocks where they would pollute the article text.

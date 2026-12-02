@@ -256,6 +256,20 @@ def _calibrate_claim(c: Dict[str, Any]) -> None:
         c["confidence"] = "low" if universal else "medium"
     elif "overbroad" in flags and c.get("confidence") == "high":
         c["confidence"] = "medium"
+def _np_conditions(text: str, limit: int = 3) -> List[str]:
+    """Complete scoping clauses, not 60-character previews.
+
+    The old regex cut "with sintering temperature up to 1150 C because grain
+    growth reduces ..." mid-word at 60 chars.  A condition the reader cannot
+    finish is worse than no condition.
+    """
+    out: List[str] = []
+    for m in re.finditer(r"\b(?:when|if|for|under|with|on|at|after|before|during)"
+                         r"\b[^.;]{3,180}", str(text or ""), re.I):
+        frag = re.sub(r"\s+", " ", m.group(0)).strip(" ,;")
+        if len(frag) >= 4 and frag not in out:
+            out.append(frag)
+    return out[:limit]
 def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     d = doc["document"]
     # Study design is a document-level fact; a causal sentence rarely repeats
@@ -709,7 +723,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     # "comparative" is our internal cue name; the contract's type
                     # vocabulary says "comparison".
                     "type": "comparison" if kind == "comparative" else kind,
-                    "conditions": re.findall(r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", atom)[:3],
+                    "conditions": _np_conditions(atom, 3),
                     # The quote is the source sentence itself, so it can be
                     # checked against raw_text word for word; the atom above is
                     # the derived claim and may have been trimmed.
@@ -775,7 +789,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             claims.append({
                 "id": f"a{n:03d}", "assertion": s.strip(), "type": _type,
                 "conditions": re.findall(
-                    r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", s)[:3],
+                    r"\b(?:when|if|for|under|with|on|at|after|before|during)\b[^.;]{3,180}", s)[:3],
                 "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                              "quote": vq(s),
                              "kind": "context" if _type == "background" else "direct"},
@@ -912,7 +926,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         n += 1
         claims.append({
             "id": f"a{n:03d}", "assertion": body, "type": "empirical",
-            "conditions": re.findall(r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", body)[:3],
+            "conditions": _np_conditions(body, 3),
             "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                          "quote": vq(body), "kind": "direct"},
             "confidence": "high",
@@ -981,9 +995,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 n += 1
                 claims.append({
                     "id": f"a{n:03d}", "assertion": s.strip(), "type": "empirical",
-                    "conditions": re.findall(
-                        r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}",
-                        s)[:3],
+                    "conditions": _np_conditions(s, 3),
                     "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                                  "quote": vq(s), "kind": "direct"},
                     "confidence": "high", "flags": [f for f in ("overbroad",)
@@ -999,17 +1011,24 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     for _c in claims:
         _calibrate_claim(_c)
     title = str(d["meta"].get("title") or "").strip()
-    # A heading-leftover such as "复合句拆成原子断言" is the task label, not a
-    # paper title.  Provenance must say not_reported rather than echo it.
-    if not title or re.search(r"断言拆解|原子断言|复合句|拆成|证据绑定|模板|任务|写作|修复|检查|评分|练习",
-                                  title, re.I):
-        title = "not_reported"
     source_name = os.path.basename(str(d["source"].get("name") or d["source"].get("path") or ""))
+    _generic_source = source_name.lower() in {
+        "paragraph.md", "paragraph.txt", "text.md", "text.txt", "input.md",
+        "input.txt", "source.md", "source.txt", "document.md", "document.txt"}
+    # A heading-leftover such as "复合句拆成原子断言" is the task label, not a
+    # paper title; so is a case folder name like "D_R14_nanopub".  Provenance
+    # must say not_reported rather than echo either.
+    if (not title or re.search(r"断言拆解|原子断言|复合句|拆成|证据绑定|模板|任务|写作|修复|检查|评分|练习",
+                               title, re.I)
+            or re.match(r"^[A-Z]_[RW]\d{2}_", title)
+            or _generic_source):
+        title = "not_reported"
     prov = {
         "paper": title, "authors": d["meta"].get("authors", []),
         "doi": d["meta"].get("doi", ""), "source_sha256": d["source"]["sha256"],
         "pages": d["source"]["pages"], "engine": d["source"]["backend"],
-        "paper_id": source_name or "not_reported",
+        "paper_id": "not_reported" if _generic_source else (source_name or "not_reported"),
+        "source_file": source_name or None,
         "year": d["meta"].get("year") or "not_reported", "version": "not_reported",
         # The contract asks for title/sha256; keep the internal names too so
         # nothing that reads provenance by either name breaks.

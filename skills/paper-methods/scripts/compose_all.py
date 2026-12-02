@@ -635,7 +635,8 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     tail, re.I) or re.search(r"(\d+(?:\.\d+)?)", seg, re.I)
                 value = val.group(1).strip() if val else ""
                 entry = {"name": name, "value": value, "context": seg[:120],
-                         "block": b["id"], "page": b["page"]}
+                         "block": b["id"], "page": b["page"],
+                         "source": f"p{b['page']} · {b['id']}"}
                 if sci:
                     # Keep the printed form and the readable decimal side by
                     # side: 3 × 10^-4 alone is not comparable at a glance.
@@ -727,7 +728,7 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 params.append({"name": label, "value": value,
                                "unit": unit, "context": line.strip()[:160],
-                               "block": "", "page": 1,
+                               "block": "", "page": 1, "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
                 # The protocol text is a material file, not a block of the PDF,
                 # so a block anchor here is unverifiable and failed the self-check
@@ -739,19 +740,22 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 params.append({"name": "pH", "value": value, "unit": "",
                                "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
             for m in re.finditer(r"R[²2]\s*=\s*([0-9.]+)", line):
                 value = f"R² = {m.group(1)}"
                 if any(p.get("value") == value for p in params):
                     continue
                 params.append({"name": "拟合优度", "value": value, "unit": "",
-                               "context": line.strip()[:160], "block": "", "page": 1})
+                               "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录"})
             for m in re.finditer(r"过\s*([0-9]+(?:\.[0-9]+)?)\s*目", line):
                 value = f"{m.group(1)} 目"
                 if any(p.get("name") == "筛目" and p.get("value") == value for p in params):
                     continue
                 params.append({"name": "筛目", "value": value, "unit": "目",
                                "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
     # A log-only case has no PDF blocks at all: hardware, seeds and named
     # datasets live in the material text, so scan it with the same rules.
@@ -836,7 +840,7 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "name": "修正后烧结温度" if _zh_methods else "settled temperature",
                     "value": truth, "unit": tunit or "°C",
                     "target": "thermal profile" if not _zh_methods else "升温曲线",
-                    "source": "material",
+                    "source": "实验记录" if _zh_methods else "lab log",
                     "conflict": "yes", "note": note,
                     "context": line.strip()[:160], "block": "", "page": 1,
                     "source_anchor": line.strip()[:80]})

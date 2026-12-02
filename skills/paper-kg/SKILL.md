@@ -263,8 +263,8 @@ python3 scripts/run.py --input /input --out /app/output --profile kg
 python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/paper.txt
 ```
 
-`ab.py` 在**同一段代码**下重算六个计数器——契约字段已填数、可回查证据条数、块级定位数、
-字符覆盖率、源文件数字被保留数、引用编号被保留数——写成 `ab_report.md`，
+`ab.py` 在**同一段代码**下重算十一行（运行状态 + 契约字段、证据条数、块级定位、
+字符覆盖率、可读字符数、数字守恒、引用保留、引用新增、带依据引用、不确定项），写成 `ab_report.md`，
 并逐项判「A 更好 / B 更好 / 持平」。它只比数量与守恒，不比文风；
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。

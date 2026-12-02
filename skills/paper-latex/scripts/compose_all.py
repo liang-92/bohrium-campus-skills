@@ -353,6 +353,62 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
                     errors.append(f"{type(exc).__name__}: {exc}")
             compile_info.update({"ok": ok, "errors": errors, "passes": len([s for s in steps if s]),
                                  "pdf": os.path.exists(os.path.join(proj, "main.pdf"))})
+            # Source-level checks cannot see "??" left in the PDF, a missing
+            # glyph, or an overfull table.  Read the built PDF's text and the
+            # final log, and report those as their own check.
+            _pdf = os.path.join(proj, "main.pdf")
+            _pdf_check: Dict[str, Any] = {"available": False, "pdf": "project/main.pdf"}
+            if os.path.exists(_pdf):
+                _pdftotext = ""
+                for _cand in (os.path.join(os.path.dirname(engine), "pdftotext.exe"),
+                              os.path.join(os.path.dirname(engine), "pdftotext"),
+                              shutil.which("pdftotext") or ""):
+                    if _cand and os.path.exists(_cand):
+                        _pdftotext = _cand
+                        break
+                if _pdftotext:
+                    try:
+                        _txt = subprocess.run([_pdftotext, "-q", _pdf, "-"],
+                                              capture_output=True, timeout=120)
+                        _pdf_text = (_txt.stdout or b"").decode("utf-8", "replace")
+                        _pdf_check.update({
+                            "available": True,
+                            "text_chars": len(_pdf_text.strip()),
+                            "question_marks": _pdf_text.count("??"),
+                            "replacement_chars": _pdf_text.count("\ufffd"),
+                        })
+                    except Exception as _exc:
+                        _pdf_check["error"] = f"{type(_exc).__name__}: {_exc}"
+                else:
+                    _pdf_check["note"] = "未找到 pdftotext，无法核对 PDF 文本层"
+                _log = read(os.path.join(proj, "main.log"))
+                _over = re.findall(r"Overfull \\hbox \(([\d.]+)pt too wide\)", _log)
+                _pdf_check["overfull_hbox"] = len(_over)
+                _pdf_check["max_overfull_pt"] = max([float(x) for x in _over] or [0.0])
+                _pdf_check["undefined_refs"] = len(re.findall(
+                    r"LaTeX Warning: (?:Reference|Citation) .* undefined", _log))
+                _pdf_problems: List[str] = []
+                if _pdf_check.get("available"):
+                    if _pdf_check["text_chars"] < 50:
+                        _pdf_problems.append("PDF 文本层几乎为空，无法确认正文可读")
+                    if _pdf_check["question_marks"]:
+                        _pdf_problems.append(
+                            f"PDF 文本仍有 {_pdf_check['question_marks']} 处 ??（未解析引用/标签）")
+                    if _pdf_check["replacement_chars"]:
+                        _pdf_problems.append(
+                            f"PDF 文本有 {_pdf_check['replacement_chars']} 个缺字符号")
+                if _pdf_check["undefined_refs"]:
+                    _pdf_problems.append(
+                        f"编译日志有 {_pdf_check['undefined_refs']} 条 undefined reference/citation")
+                _pdf_check["problems"] = _pdf_problems
+                if _pdf_problems:
+                    compile_info["ok"] = False
+                    compile_info["errors"] = (compile_info.get("errors") or []) + _pdf_problems
+                if _pdf_check["overfull_hbox"]:
+                    compile_info["static_check"].setdefault("warnings", []).append(
+                        f"{_pdf_check['overfull_hbox']} 处 Overfull \\hbox，"
+                        f"最大 {_pdf_check['max_overfull_pt']:.1f}pt；表格可能需要缩放或换列宽")
+            compile_info["pdf_check"] = _pdf_check
         else:
             compile_info["ok"] = False
             if brief_no_tex:

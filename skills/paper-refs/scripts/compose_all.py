@@ -401,8 +401,12 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if re.search(r"\[EB/OL\]", str(rec.get("title") or ""), re.I):
             rec["type"] = "EB/OL"
         entries.append(rec)
+        _title = str(rec.get("title") or "").strip()
+        _year = str(rec.get("year") or "").strip()
         add_evidence(evidence, {"block": r["block"], "page": r["page"], "quote": cut(r["text"], 200),
-                                "why": f"reference {r['n']}"})
+                                "why": (f"参考条目 [{r['n']}]《{_title[:80]}》"
+                                        + (f"（{_year}）" if _year else "")
+                                        + "；用于参考文献表与正文引用核对")})
     if not entries:
         # Plain markdown bibliographies have no [n] prefixes; treat each
         # non-heading line as one supplied record rather than returning an

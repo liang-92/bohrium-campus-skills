@@ -507,22 +507,33 @@ def _section_note(section: Dict[str, Any], body: List[Dict[str, Any]]) -> Dict[s
     """
     items = _section_sentences(body)
     used: set = set()
+    title = str(section.get("title") or "")
+    is_results = bool(re.search(r"results?|findings?|结果", title, re.I))
+    is_disc = bool(re.search(r"discussion|conclusion|讨论|结论|abstract|摘要", title, re.I))
 
     purpose = _pick_sentence(items, r"\b(examine|ask|whether|investigate|focus|aim|study|"
                              r"test|explore|address|determine)\b", used)
-    evidence = _pick_sentence(items, r"(\d|measured|measured by|XPS|EIS|sintered|cold-pressed|"
-                              r"milling|characteri[sz]ed|probed|three pellets|MPa|°C)", used)
+    # Result first: an evidence pattern containing "\d" otherwise steals
+    # "Retrieval helps on wide tables (more than 6 columns)..." from the result
+    # slot, leaving the section with a numeric "evidence" line and no result.
     result = _pick_sentence(items, r"\b(show|shows|reach|reaches|detect|detects|restore|restores|"
                             r"find|finds|observe|support|supports|difference|remain|remains|"
-                            r"higher|lower|controls?)\b", used)
-    conclusion = _pick_sentence(items, r"\b(therefore|thus|conclude|conclusion|controls?|"
-                                r"does not|did not|cannot|support)\b", used)
-    if conclusion is None and items:
+                            r"higher|lower|controls?|helps?|works?|improves?|increases?|"
+                            r"decreases?|reduces?|outperforms?)\b", used)
+    evidence = _pick_sentence(items, r"(\d|measured|measured by|XPS|EIS|sintered|cold-pressed|"
+                              r"milling|characteri[sz]ed|probed|three pellets|MPa|°C)", used)
+    # "Retrieval does not help on narrow tables" is the result of the section,
+    # not its conclusion.  A conclusion must be an explicit synthesis cue and
+    # is only allowed to fall back to the last sentence in a discussion /
+    # conclusion / abstract section.
+    conclusion = _pick_sentence(items, r"\b(therefore|thus|conclude|conclusion|"
+                                r"these results|this work|overall)\b", used)
+    if conclusion is None and items and is_disc:
         for s, b in reversed(items):
             if s not in used:
                 conclusion = (s, b)
                 break
-    if purpose is None and items:
+    if purpose is None and items and not is_results:
         purpose = items[0]
 
     def field(pair) -> Dict[str, Any]:
@@ -546,10 +557,35 @@ def _section_note(section: Dict[str, Any], body: List[Dict[str, Any]]) -> Dict[s
         text = (packed.get(key) or {}).get("text") or ""
         if text and text != NOT_REPORTED:
             parts.append(text.strip())
-    summary = "；".join(dict.fromkeys(parts))
-    summary = re.sub(r"\s+", " ", summary).strip()
-    if len(summary) > 80:
-        summary = summary[:78].rstrip("，,；; ") + "…"
+
+    def _short_clause(s: str, limit: int = 80) -> str:
+        """A complete clause within the 80-character budget.
+
+        The gate rejects a long summary; cutting mid-word with "…" looks like a
+        truncated quote.  Prefer a shorter clause that still has a predicate,
+        and leave the full sentence in the field it came from.
+        """
+        s = re.sub(r"\s+", " ", s or "").strip().rstrip("。.;")
+        if len(s) <= limit:
+            return s + "."
+        for sep in ("; ", " — ", " because ", " sampled from ", " at ", " then ",
+                    " and ", ", "):
+            head = s.split(sep)[0].strip(" ,;—")
+            if 35 <= len(head) <= limit - 1 and re.search(
+                    r"\b(?:is|are|was|were|has|have|shows?|reaches?|reproduces?|"
+                    r"reports?|finds?|remains?|trains?|uses?|measures?|improves?|"
+                    r"reduces?|increases?|supports?|achieves?|carries?|carry|provides?|"
+                    r"index(?:es)?|retrieves?|tests?|reads?|helps?|works?|outperforms?)\b", head, re.I):
+                return head + "."
+        return ""
+
+    summary = ""
+    for part in parts:
+        summary = _short_clause(part)
+        if summary:
+            break
+    if not summary and parts:
+        summary = _short_clause(parts[0], limit=76)
     if not summary:
         summary = NOT_REPORTED
     return {
@@ -815,8 +851,14 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                  r"reach|reaches|detect|detects|restore|restores|"
                                  r"improve|improves|increase|increases|reduce|reduces)\b", low):
                 bullets["finding"].append((s, b))
-            if re.search(r"\b(limitation|limitations|limited|limited to|caveat|future work|"
-                         r"do not|does not|cannot|scope of the claim|only (?:one|two|single))\b", low):
+            # "does not help on narrow tables" is a result, not a limitation.
+            # A limitation needs either the source's own limitation section or
+            # an explicit scoping phrase; a bare negation is not enough.
+            _in_lim = bool(re.search(r"limitation|局限|限制", sec_of(b), re.I))
+            if _in_lim or re.search(
+                    r"\b(limitation|limitations|limited to|caveat|future work|"
+                    r"scope of the claim|only (?:one|two|single)|"
+                    r"single (?:publisher|source|dataset))\b", low):
                 bullets["limitation"].append((s, b))
             if re.search(r"\b(we|this paper)\b.{0,30}\b(contribute|propose|introduce|present|release)\b", low):
                 bullets["contribution"].append((s, b))
@@ -883,9 +925,12 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for s in sentences(b["text"]):
                 if len(s) < 25:
                     continue
-                if re.search(r"\b(?:tables?|corpus|dataset|samples?|participants|"
-                             r"documents?)\b", s, re.I) and re.search(
-                        r"\b(?:from|comprise|consist|collect|draw|single|all)\b", s, re.I):
+                # "All tables are from a single publisher" names a source
+                # limitation, not a dataset.  Require a dataset noun and a
+                # count, not merely the word "table" plus "all".
+                if re.search(r"\b(?:corpus|dataset|data ?set|benchmark|participants|"
+                             r"samples?|pellets?|documents?)\b", s, re.I) and \
+                        re.search(r"\d", s):
                     bullets["data"].append((s, b))
     card["research_question"] = pack(bullets["question"], "question", 3)
     card["findings"] = pack(bullets["finding"], "finding", 8)
@@ -897,6 +942,11 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         bullets["contribution"] = bullets["finding"][:1]
     card["contributions"] = pack(bullets["contribution"], "contribution", 6)
     card["methods"] = pack(bullets["method"], "method", 6)
+    if not card["limitations"]:
+        # An empty list reads as "not checked"; the card contract asks for an
+        # explicit marker.  Do not promote a result sentence into this slot.
+        card["limitations"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
+                                "section": "not_reported"}]
     # A result sentence that happens to contain "randomized" or "measured" is
     # not a procedure.  The old card listed "The treatment significantly
     # lowered..." under Methods and copied the Abstract claim without a caveat.
@@ -910,6 +960,8 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         card["methods"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
                             "section": "not_reported"}]
     card["data"] = pack(bullets["data"], "data", 6)
+    # Table rows are added below, so defer the explicit empty marker until
+    # after that loop; an empty list here is not yet final.
     # Numbers that exist only inside a table still belong to the note.  Without
     # this row the card said data=not_reported while the paper's Results table
     # carried 78.4% conversion and the 562/618 group sizes.
@@ -954,7 +1006,7 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     first_find = (card["findings"][0].get("text") if card["findings"] else "")
     first_method = next((x.get("text") for x in (card["methods"] or [])
                          if x.get("text") and x.get("text") != NOT_REPORTED), "")
-    card["summary"] = cut("；".join(x for x in (first_method, first_find)
+    card["summary"] = cut(" ".join(x for x in (first_method, first_find)
                                    if x and x != NOT_REPORTED), 180) \
         or "材料未提供可压缩的摘要。"
 
@@ -1011,6 +1063,34 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                   r"\b(?:investigat|prepare|develop|evaluat|propos|present|report|"
                                   r"enrol|follow|compar|assess|test)\b",
                                   r"\b(?:conclusion|therefore|thus)\b"], 3)
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        # A table caption or a simulation-scale sentence ("4,200 configurations",
+        # "20 ns trajectories") is a data statement even when it does not use
+        # the word dataset.  Prefer it over an empty not_reported card.
+        for b in d["blocks"]:
+            for s in sentences(b["text"]):
+                if re.search(r"\b\d[\d,]*\s+(?:configurations?|trajector(?:y|ies)|"
+                             r"snapshots?|samples?|participants?|pellets?|documents?|"
+                             r"cells?)\b", s, re.I):
+                    card["data"] = [{"text": s, "block": b["id"], "page": b["page"],
+                                     "section": sec_of(b)}]
+                    break
+            if any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+                break
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        # A paper about a table corpus may name the object without a size.  Keep
+        # the object and state that the size is not reported, rather than
+        # collapsing the whole field to not_reported.
+        for b in d["blocks"]:
+            if re.search(r"\b(?:numeric|quantitative|scientific)\s+tables?\b",
+                         b.get("text") or "", re.I):
+                card["data"] = [{"text": "Numeric tables (corpus size not reported)",
+                                 "block": b["id"], "page": b["page"],
+                                 "section": sec_of(b)}]
+                break
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        card["data"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
+                         "section": "not_reported"}]
 
     section_notes = []
     for s in d["sections"]:
@@ -1029,11 +1109,12 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if not sm or sm == NOT_REPORTED:
             cand = next((f.get("text") for f in card["findings"]
                          if str(f.get("section") or "").endswith(s["title"])), "") \
-                or (card["findings"][0].get("text") if card["findings"] else "")
+                or (note.get("purpose") or {}).get("text") \
+                or (note.get("evidence") or {}).get("text") or ""
             cand = re.sub(r"\s+", " ", cand or "").strip()
-            if cand:
+            if cand and cand != NOT_REPORTED:
                 if len(cand) > 78:
-                    cand = cand[:76].rstrip("，,；; ") + "…"
+                    cand = cand[:78].rsplit(" ", 1)[0].rstrip("，,；; ") + "。"
                 note["summary"] = {"text": cand, "chars": len(cand),
                                    "anchor": note.get("purpose", {}).get("anchor")}
         section_notes.append(note)
@@ -1086,7 +1167,8 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s+"
                 r"(?i:is|are|refers to|denotes|means|is defined as)\s+([^.]{12,220})\.",
                 s)
-            if m:
+            if m and not re.match(r"^(?:All|The|These|This|It|We|There|Such|Both)\b",
+                                  m.group(1), re.I):
                 items.append({"kind": "definition", "term": m.group(1),
                               "detail": m.group(2).strip(), "block": b["id"],
                               "page": b["page"], "anchor": b["id"]})
@@ -1149,6 +1231,16 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     pct_vals: Dict[str, List[str]] = {}
     for b in d["blocks"]:
         text = re.sub(r"\s+", " ", b.get("text") or "")
+        # "from 41% to 58%" is one before/after measurement, not two
+        # conflicting values.  Reading every percentage as a separate estimate
+        # manufactured a conflict out of a reported change.
+        if re.search(r"\bfrom\s+\d+(?:\.\d+)?\s*%\s*(?:to|→|–|-)\s*"
+                     r"\d+(?:\.\d+)?\s*%", text, re.I):
+            continue
+        if re.search(r"\b(?:increased?|rose|risen|improved?|gain(?:ed)?|boost(?:ed)?|"
+                     r"raised?|grew|grow(?:s|ing)?)\b[^.]{0,60}?\bfrom\s+"
+                     r"\d+(?:\.\d+)?\s*%", text, re.I):
+            continue
         for m in re.finditer(r"(\d+(?:\.\d+)?)\s*%", text):
             pre = text[max(0, m.start() - 30):m.start()]
             if re.search(r"(?:above|over|at least|exceed\w*|>|≥|超过|至少|不低于)\s*$",
@@ -1271,7 +1363,7 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             "，与正文冲突的数值未合并"
     status = "complete" if card["findings"] and section_notes and not errata else "partial"
     missing = []
-    if not card.get("limitations"):
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card.get("limitations") or []):
         missing.append("limitations 未在材料中报告；不得补写外部验证或多中心结论")
     notes = [f"检测到 {len(conflicts)} 处指标冲突，已在 conflicts.md 并列保留"] if conflicts else []
     if not card["findings"]:

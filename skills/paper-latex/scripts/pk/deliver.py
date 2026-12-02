@@ -920,8 +920,22 @@ def _np_premise(a: Dict[str, Any], quote: str) -> List[str]:
     out: List[str] = []
     text = str(quote or "")
     for m in re.finditer(r"\b(?:up to|below|above|at|for|in|under|during|after|before|"
-                         r"within|between)\s+[^,.;]{2,60}", text, re.I):
+                         r"within|between)\s+[^,.;]{2,100}", text, re.I):
         frag = m.group(0).strip()
+        # "up to 1150 C" is only half a premise; the reader needs the knob it
+        # belongs to ("sintering temperature up to 1150 C").  Pull the nearest
+        # noun phrase immediately before the scoping preposition.
+        pre = re.search(r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,3})\s*$",
+                        text[:m.start()])
+        if pre:
+            _words = [w for w in pre.group(1).split()
+                      if w.lower() not in {"the", "a", "an", "and", "with", "rises",
+                                           "rise", "increases", "increase", "both",
+                                           "also", "then", "that", "which"}]
+            if _words:
+                if _words[-1].lower() in {"sintered", "sinter"}:
+                    _words[-1] = "sintering"
+                frag = " ".join(_words[-2:]) + " " + frag
         # Stop at the causal clause: "up to 1150 C because grain growth …" is a
         # condition plus a mechanism, and only the condition is a premise.
         frag = re.split(r"\s+(?:because|since|as|which|whereas|while|due to)\b",
@@ -947,10 +961,33 @@ def _np_por(a: Dict[str, Any], quote: str) -> List[str]:
     """
     out: List[str] = []
     text = str(quote or "")
+    generic = {"measured", "collected", "recorded", "reported", "tested", "cycled",
+               "cells", "cell", "samples", "sample", "pellets", "pellet", "batch",
+               "batches"}
     for m in re.finditer(_NP_METHOD, text):
         w = m.group(0).strip()
-        if w.lower() not in {x.lower() for x in out}:
-            out.append(w)
+        if w.lower() in generic:
+            continue
+        # A past-tense step ("sintered") names the same procedure as its
+        # gerund ("sintering"); publish the noun form, not the verb form.
+        if w.lower() in {"sintered", "sinter"}:
+            w = "sintering"
+        # "sintering" alone names a step; "sintering temperature" names the
+        # procedure the assertion actually depends on.  Take one adjacent noun
+        # when the sentence supplies it, but never glue a verb onto it.
+        right = re.match(r"\s+([A-Za-z][A-Za-z-]{2,})\b", text[m.end():m.end() + 40])
+        phrase = w
+        if right and right.group(1).lower() not in {
+                "below", "above", "at", "with", "under", "during", "after",
+                "before", "within", "between", "for", "in", "on",
+                "rises", "rise", "increases", "increase", "decreases", "decrease",
+                "reaches", "reach", "is", "are", "was", "were", "has", "have",
+                "reduces", "reduce", "limits", "limit", "remains", "remain"}:
+            phrase = w + " " + right.group(1)
+        if w.lower() == "conductivity" and re.search(r"measur|EIS|impedance", text, re.I):
+            phrase = "conductivity measurement"
+        if phrase.lower() not in {x.lower() for x in out}:
+            out.append(phrase)
     return out[:5]
 
 
@@ -972,6 +1009,14 @@ def _nanopubs(ctx: Ctx) -> str:
     for i, a in enumerate(p.get("assertions") or [], 1):
         ev = a.get("evidence") or {}
         quote = ev.get("quote") or a.get("assertion") or ""
+        _premise = _np_premise(a, quote)
+        _por = _np_por(a, quote)
+        # A bare conclusion ("ready for commercial cells") has no procedure to
+        # rest on.  Keeping it in `assertions` with its insufficient flag is
+        # honest; publishing it as a nanopublication asserts more than the
+        # source supports.
+        if a.get("type") == "conclusion" and not _por:
+            continue
         flat.append({"id": a.get("id") or f"a{i:03d}", "assertion": str(a.get("assertion") or ""),
                      "type": a.get("type"), "conditions": a.get("conditions") or [],
                      "evidence": ev, "confidence": a.get("confidence") or "high",
@@ -986,15 +1031,15 @@ def _nanopubs(ctx: Ctx) -> str:
                 "assertion": str(a.get("assertion") or ""),
                 "type": a.get("type"),
                 "conditions": a.get("conditions") or [],
-                "premise": _np_premise(a, quote),
-                "por": _np_por(a, quote),
+                "premise": _premise,
+                "por": _por,
                 "evidence": [{"quote": quote, "block": ev.get("block"),
                               "page": ev.get("page"), "section": ev.get("section"),
                               "type": "direct" if ev.get("kind", "direct") == "direct"
                                       else "indirect"}],
                 "provenance": {k: (p.get("provenance") or {}).get(k)
                                for k in ("paper_id", "paper", "title", "year", "version",
-                                         "sha256", "doi", "pages")},
+                                         "sha256", "doi", "pages", "source_file")},
                 "confidence": a.get("confidence") or "high",
                 "flags": a.get("flags") or [],
             })
@@ -1015,8 +1060,8 @@ def _nanopubs(ctx: Ctx) -> str:
             "evidence": [{"quote": quote,
                           "anchor": ev.get("anchor") or "sources.md",
                           "type": "direct" if ev.get("kind", "direct") == "direct" else "indirect"}],
-            "premise": _np_premise(a, quote),
-            "por": _np_por(a, quote),
+            "premise": _premise,
+            "por": _por,
             "provenance": {
                 "paper_id": src.get("paper_id") or (sid.group(1) if sid else f"S{i}"),
                 "title": src.get("title") or "",
@@ -2967,14 +3012,8 @@ GENERAL_EDIT_RULES: List[Tuple[str, str, str, str]] = [
     (r"\bnot only\b([^.]{0,120}?)\bbut\b(?!\s+also)", r"not only\1but also",
      "grammar", "not only 应与 but also 配对"),
     # -- uncountable nouns that non-native drafts pluralise ------------------
-    (r"\b(?:informations|equipments|researches|literatures|softwares|hardwares|"
-     r"advices|evidences|knowledges|furnitures|machineries)\b",
-     lambda m: {"informations": "information", "equipments": "equipment",
-                "researches": "research", "literatures": "literature",
-                "softwares": "software", "hardwares": "hardware",
-                "advices": "advice", "evidences": "evidence",
-                "knowledges": "knowledge", "furnitures": "furniture",
-                "machineries": "machinery"}[m.group(0).lower()],
+    (r"\b(information|equipment|research|literature|software|hardware|"
+     r"advice|evidence|knowledge|furniture|machinery)s\b", r"\1",
      "grammar", "不可数名词不加复数"),
     (r"\bexperiments? results\b", "experimental results", "grammar",
      "名词作定语用形容词形式 experimental"),
@@ -3229,7 +3268,7 @@ _RULE_CACHE: Optional[Dict[str, List[Tuple[str, str, str, str]]]] = None
 def rule_tables() -> Dict[str, List[Tuple[str, str, str, str]]]:
     """The two edit tables, read from `rules/edits.tsv` when it is there.
 
-    Shipping the 227 rules as data is the point: another team can add a rule to
+    Shipping the 228 rules as data is the point: another team can add a rule to
     their own field's usage without touching 360KB of Python, and a reviewer can
     diff the shipped table against the behaviour.  The constants stay as the
     fallback so a package that lost the file still polishes the same way.
@@ -4104,7 +4143,15 @@ def _cite_match(sentence: str, refs: List[Dict[str, Any]], limit: int = 2) -> Li
         caps = {c.lower() for c in re.findall(r"\b[A-Z]{3,}\b", sentence)}
         if caps & rt:
             score += 5.0
-        if score >= 3:
+        # Two shared words are enough for a background sentence; a one-word
+        # overlap is only allowed when the claim is explicitly contested and
+        # the candidate is a review/survey that can carry that overview.
+        _hedged = bool(re.search(r"\b(?:contested|unclear|debated|remains?|remain)\b",
+                                 sentence, re.I))
+        _review = bool(re.search(r"\b(?:review|survey|overview)\b", raw, re.I))
+        strong = (len(overlap) >= 2 or bool(caps & rt)
+                  or (_hedged and _review and len(overlap) >= 1))
+        if score >= 3 and strong:
             n = int(r.get("n") or r.get("index") or 0)
             if n:
                 scored.append((score, where, n))
@@ -4502,8 +4549,9 @@ def _citation_placement(ctx: Ctx) -> str:
             """
             nums = [int(x) for x in re.findall(r"\d{1,3}", str(ref))]
             if not nums:
-                return ("该句与全部条目都没有实词重合，未插入引用；"
-                        "留待人工按领域知识补引，不猜")
+                return ("该句没有达到插入门槛的实词重合（背景句至少 2 个实词；"
+                        "单实词仅限综述支撑「仍有争议」的概述），"
+                        "未插入引用；留待人工按领域知识补引，不猜")
             bits = []
             for n in nums:
                 r = by_n.get(n) or {}
@@ -4518,10 +4566,16 @@ def _citation_placement(ctx: Ctx) -> str:
                                 f"（{', '.join(shared)}），是该句的直接出处")
                 elif len(shared) == 2:
                     bits.append(f"[{n}] 题名共现 {shared[0]}、{shared[1]} 两词，"
-                                f"主题一致但未覆盖该句的具体结论")
+                                "主题与对象一致；该句的数值仍需以条目正文核对")
                 elif len(shared) == 1:
-                    bits.append(f"[{n}] 仅 {shared[0]} 一个词与题名重合，"
-                                f"支撑偏弱，建议补引更聚焦的文献")
+                    if re.search(r"\b(?:review|survey|overview)\b", entry, re.I) and \
+                            re.search(r"\b(?:contested|unclear|debated|remains?)\b",
+                                      sentence, re.I):
+                        bits.append(f"[{n}] 题名共现 {shared[0]}；该综述覆盖这一争议，"
+                                    "用于支撑概述，不声称给出新数据")
+                    else:
+                        bits.append(f"[{n}] 仅 {shared[0]} 一个词与题名重合，"
+                                    "未达到插入门槛")
                 elif cited_by_name:
                     bits.append(f"[{n}] 论断以「{fam} {year}」指名引用，与条目作者—年一致")
                 else:
@@ -6247,13 +6301,20 @@ def _methods_md_body(ctx: Ctx) -> str:
         # value row describe the same conflict and read as two if listed apart.
         groups: Dict[str, List[Dict[str, Any]]] = {}
         for x in conflicts[:8]:
-            groups.setdefault(str(x.get("note") or x.get("name")), []).append(x)
-        for note, xs in groups.items():
+            # "烧结温度（设定值）" and "烧结温度（修正后）" are two sides of one
+            # disputed knob.  Keying on the note split them into two near-copies
+            # of the same paragraph; key on the knob's base name instead.
+            base = re.sub(r"[（(].*?[）)]", "", str(x.get("name") or "")).strip()
+            groups.setdefault(base or str(x.get("name")), []).append(x)
+        for base, xs in groups.items():
             pairs = "、".join(
                 f"{x.get('name')} = {x.get('value')} {x.get('unit') or ''}".strip()
                 for x in xs)
-            out.append(f"- {pairs}；{note.rstrip('。;；')}。"
-                       "记录里的两个数都保留，正文采用修正后的终值，不取其中一个数了事。")
+            notes = max((str(x.get("note") or "").rstrip("。;；")
+                         for x in xs if x.get("note")), key=len, default="")
+            tail = "" if "两个数都保留" in notes else \
+                "记录里的两个数都保留，正文采用修正后的终值，不取其中一个数了事。"
+            out.append(f"- {pairs}" + (f"；{notes}" if notes else "") + "。" + tail)
         out.append("")
     return "\n".join(out)
 
@@ -6666,14 +6727,13 @@ def _setup_table(ctx: Ctx) -> str:
     for p in (ctx.payload or {}).get("parameters") or []:
         st = _owner(p)
         target = p.get("target") or (f"{st['id']} {st['name']}" if st else "")
-        src = (p.get("section") or p.get("block") or p.get("source")
-               or p.get("source_anchor") or "")
+        src = (p.get("source") or p.get("section") or
+               (f"p{p.get('page')} · {p.get('block')}" if p.get("block") else ""))
         if not src:
             tm = re.match(r"^(\d{2}:\d{2})", str(p.get("context") or "").strip())
             src = f"实验记录 {tm.group(1)}" if tm else "实验记录"
-        note = f"（{p['note']}）" if p.get("note") else ""
         rows.append([p.get("name"), p.get("value"), p.get("unit") or "",
-                     target or "全文", f"{src}{note}",
+                     target or "全文", src,
                      p.get("conflict") or "no"])
     # Step ids used to be rows of the parameter table with the whole protocol
     # sentence in `value`, which reads as a parameter nobody can set.  Steps
@@ -6945,6 +7005,22 @@ def _fix_report(ctx: Ctx) -> str:
     warns = stat.get("warnings") or []
     if warns:
         out += ["警告（不阻断编译）：", ""] + [f"- {w}" for w in warns] + [""]
+    pdfc = comp.get("pdf_check") or {}
+    if pdfc:
+        out += ["## PDF 文本校验", ""]
+        if pdfc.get("available"):
+            out.append(f"- 文本层：{pdfc.get('text_chars', 0)} 字符；"
+                       f"`??` {pdfc.get('question_marks', 0)} 处；"
+                       f"缺字符号 {pdfc.get('replacement_chars', 0)} 处")
+        else:
+            out.append(f"- 文本层未检查：{pdfc.get('note') or pdfc.get('error') or '不可用'}")
+        out.append(f"- Overfull \\hbox：{pdfc.get('overfull_hbox', 0)} 处"
+                   + (f"，最大 {pdfc.get('max_overfull_pt', 0):.1f}pt"
+                      if pdfc.get("overfull_hbox") else ""))
+        out.append(f"- undefined reference/citation：{pdfc.get('undefined_refs', 0)} 条")
+        for p in pdfc.get("problems") or []:
+            out.append(f"- 未通过：{p}")
+        out.append("")
     return "\n".join(out)
 
 

@@ -775,15 +775,63 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 return True
         return False
 
-    blocks = [{"id": b["id"], "page": b["page"], "column": b.get("column"),
-               "section": sec_of(b), "type": b["type"], "text": b["text"],
-               "level": b.get("level"),
-               # decision evidence, so a reviewer can see *why* a block starts here
-               "bbox": b.get("bbox"), "order_rule": b.get("order_rule"),
-               "break_reason": b.get("break_reason"),
-               "hyphen_merged": bool(b.get("hyphen_merged")),
-               "text_raw_ref": "raw_text.txt"}
-              for b in d["blocks"] if not _is_table_fragment(b)]
+    # A body block can straddle a table's bbox: the first token is the last
+    # cell of the table ("3.0 Error bars come from..."), not the start of the
+    # sentence.  Strip only a leading token that is a cell value *and* whose
+    # block box intersects the table box; a legitimate sentence beginning with
+    # "3.0" elsewhere in the paper is left alone.
+    _cell_values = {
+        str(c).strip()
+        for _t in (d.get("tables") or [])
+        for _row in (_t.get("rows") or _t.get("data_rows") or [])
+        for c in _row
+        if str(c).strip()
+    }
+
+    def _strip_leading_cell(b: Dict[str, Any]) -> Dict[str, Any]:
+        text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()
+        if b.get("type") != "body" or not text:
+            return b
+        bb = b.get("bbox") or [0, 0, 0, 0]
+        page = int(b.get("page") or 0)
+        overlaps = False
+        for _t in (d.get("tables") or []):
+            if int(_t.get("page") or 0) != page or not _t.get("bbox"):
+                continue
+            rb = _t["bbox"]
+            if not (bb[2] < rb[0] or rb[2] < bb[0] or bb[3] < rb[1] or rb[3] < bb[1]):
+                overlaps = True
+                break
+        if not overlaps:
+            return b
+        removed = []
+        while True:
+            m = re.match(r"^(\d+(?:\.\d+)?)\s+(?=[A-Z(])", text)
+            if not m or m.group(1) not in _cell_values:
+                break
+            removed.append(m.group(1))
+            text = text[m.end():].lstrip()
+        if not removed:
+            return b
+        out = dict(b)
+        out["text_raw"] = b.get("text")
+        out["text"] = text
+        out["table_prefix_removed"] = removed
+        return out
+
+    blocks = [_strip_leading_cell(b) for b in (
+        {"id": b["id"], "page": b["page"], "column": b.get("column"),
+         "section": sec_of(b), "type": b["type"], "text": b["text"],
+         "level": b.get("level"),
+         # decision evidence, so a reviewer can see *why* a block starts here
+         "bbox": b.get("bbox"), "order_rule": b.get("order_rule"),
+         "break_reason": b.get("break_reason"),
+         "hyphen_merged": bool(b.get("hyphen_merged")),
+         "text_raw_ref": "raw_text.txt"}
+        for b in d["blocks"] if not _is_table_fragment(b))]
+    # doc.md is rendered from doc["document"]["blocks"], not from the local
+    # payload copy, so normalise the source list too.
+    d["blocks"] = [_strip_leading_cell(b) for b in d["blocks"]]
     # Axis labels and in-figure counters are PDF drawing text, not article
     # prose.  Keep them in the page map, but do not expose them as content
     # blocks where they would pollute the article text.
@@ -2042,22 +2090,33 @@ def _section_note(section: Dict[str, Any], body: List[Dict[str, Any]]) -> Dict[s
     """
     items = _section_sentences(body)
     used: set = set()
+    title = str(section.get("title") or "")
+    is_results = bool(re.search(r"results?|findings?|结果", title, re.I))
+    is_disc = bool(re.search(r"discussion|conclusion|讨论|结论|abstract|摘要", title, re.I))
 
     purpose = _pick_sentence(items, r"\b(examine|ask|whether|investigate|focus|aim|study|"
                              r"test|explore|address|determine)\b", used)
-    evidence = _pick_sentence(items, r"(\d|measured|measured by|XPS|EIS|sintered|cold-pressed|"
-                              r"milling|characteri[sz]ed|probed|three pellets|MPa|°C)", used)
+    # Result first: an evidence pattern containing "\d" otherwise steals
+    # "Retrieval helps on wide tables (more than 6 columns)..." from the result
+    # slot, leaving the section with a numeric "evidence" line and no result.
     result = _pick_sentence(items, r"\b(show|shows|reach|reaches|detect|detects|restore|restores|"
                             r"find|finds|observe|support|supports|difference|remain|remains|"
-                            r"higher|lower|controls?)\b", used)
-    conclusion = _pick_sentence(items, r"\b(therefore|thus|conclude|conclusion|controls?|"
-                                r"does not|did not|cannot|support)\b", used)
-    if conclusion is None and items:
+                            r"higher|lower|controls?|helps?|works?|improves?|increases?|"
+                            r"decreases?|reduces?|outperforms?)\b", used)
+    evidence = _pick_sentence(items, r"(\d|measured|measured by|XPS|EIS|sintered|cold-pressed|"
+                              r"milling|characteri[sz]ed|probed|three pellets|MPa|°C)", used)
+    # "Retrieval does not help on narrow tables" is the result of the section,
+    # not its conclusion.  A conclusion must be an explicit synthesis cue and
+    # is only allowed to fall back to the last sentence in a discussion /
+    # conclusion / abstract section.
+    conclusion = _pick_sentence(items, r"\b(therefore|thus|conclude|conclusion|"
+                                r"these results|this work|overall)\b", used)
+    if conclusion is None and items and is_disc:
         for s, b in reversed(items):
             if s not in used:
                 conclusion = (s, b)
                 break
-    if purpose is None and items:
+    if purpose is None and items and not is_results:
         purpose = items[0]
 
     def field(pair) -> Dict[str, Any]:
@@ -2081,10 +2140,35 @@ def _section_note(section: Dict[str, Any], body: List[Dict[str, Any]]) -> Dict[s
         text = (packed.get(key) or {}).get("text") or ""
         if text and text != NOT_REPORTED:
             parts.append(text.strip())
-    summary = "；".join(dict.fromkeys(parts))
-    summary = re.sub(r"\s+", " ", summary).strip()
-    if len(summary) > 80:
-        summary = summary[:78].rstrip("，,；; ") + "…"
+
+    def _short_clause(s: str, limit: int = 80) -> str:
+        """A complete clause within the 80-character budget.
+
+        The gate rejects a long summary; cutting mid-word with "…" looks like a
+        truncated quote.  Prefer a shorter clause that still has a predicate,
+        and leave the full sentence in the field it came from.
+        """
+        s = re.sub(r"\s+", " ", s or "").strip().rstrip("。.;")
+        if len(s) <= limit:
+            return s + "."
+        for sep in ("; ", " — ", " because ", " sampled from ", " at ", " then ",
+                    " and ", ", "):
+            head = s.split(sep)[0].strip(" ,;—")
+            if 35 <= len(head) <= limit - 1 and re.search(
+                    r"\b(?:is|are|was|were|has|have|shows?|reaches?|reproduces?|"
+                    r"reports?|finds?|remains?|trains?|uses?|measures?|improves?|"
+                    r"reduces?|increases?|supports?|achieves?|carries?|carry|provides?|"
+                    r"index(?:es)?|retrieves?|tests?|reads?|helps?|works?|outperforms?)\b", head, re.I):
+                return head + "."
+        return ""
+
+    summary = ""
+    for part in parts:
+        summary = _short_clause(part)
+        if summary:
+            break
+    if not summary and parts:
+        summary = _short_clause(parts[0], limit=76)
     if not summary:
         summary = NOT_REPORTED
     return {
@@ -2358,8 +2442,14 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                  r"reach|reaches|detect|detects|restore|restores|"
                                  r"improve|improves|increase|increases|reduce|reduces)\b", low):
                 bullets["finding"].append((s, b))
-            if re.search(r"\b(limitation|limitations|limited|limited to|caveat|future work|"
-                         r"do not|does not|cannot|scope of the claim|only (?:one|two|single))\b", low):
+            # "does not help on narrow tables" is a result, not a limitation.
+            # A limitation needs either the source's own limitation section or
+            # an explicit scoping phrase; a bare negation is not enough.
+            _in_lim = bool(re.search(r"limitation|局限|限制", sec_of(b), re.I))
+            if _in_lim or re.search(
+                    r"\b(limitation|limitations|limited to|caveat|future work|"
+                    r"scope of the claim|only (?:one|two|single)|"
+                    r"single (?:publisher|source|dataset))\b", low):
                 bullets["limitation"].append((s, b))
             if re.search(r"\b(we|this paper)\b.{0,30}\b(contribute|propose|introduce|present|release)\b", low):
                 bullets["contribution"].append((s, b))
@@ -2426,9 +2516,12 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for s in sentences(b["text"]):
                 if len(s) < 25:
                     continue
-                if re.search(r"\b(?:tables?|corpus|dataset|samples?|participants|"
-                             r"documents?)\b", s, re.I) and re.search(
-                        r"\b(?:from|comprise|consist|collect|draw|single|all)\b", s, re.I):
+                # "All tables are from a single publisher" names a source
+                # limitation, not a dataset.  Require a dataset noun and a
+                # count, not merely the word "table" plus "all".
+                if re.search(r"\b(?:corpus|dataset|data ?set|benchmark|participants|"
+                             r"samples?|pellets?|documents?)\b", s, re.I) and \
+                        re.search(r"\d", s):
                     bullets["data"].append((s, b))
     card["research_question"] = pack(bullets["question"], "question", 3)
     card["findings"] = pack(bullets["finding"], "finding", 8)
@@ -2440,6 +2533,11 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         bullets["contribution"] = bullets["finding"][:1]
     card["contributions"] = pack(bullets["contribution"], "contribution", 6)
     card["methods"] = pack(bullets["method"], "method", 6)
+    if not card["limitations"]:
+        # An empty list reads as "not checked"; the card contract asks for an
+        # explicit marker.  Do not promote a result sentence into this slot.
+        card["limitations"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
+                                "section": "not_reported"}]
     # A result sentence that happens to contain "randomized" or "measured" is
     # not a procedure.  The old card listed "The treatment significantly
     # lowered..." under Methods and copied the Abstract claim without a caveat.
@@ -2453,6 +2551,8 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         card["methods"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
                             "section": "not_reported"}]
     card["data"] = pack(bullets["data"], "data", 6)
+    # Table rows are added below, so defer the explicit empty marker until
+    # after that loop; an empty list here is not yet final.
     # Numbers that exist only inside a table still belong to the note.  Without
     # this row the card said data=not_reported while the paper's Results table
     # carried 78.4% conversion and the 562/618 group sizes.
@@ -2497,7 +2597,7 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     first_find = (card["findings"][0].get("text") if card["findings"] else "")
     first_method = next((x.get("text") for x in (card["methods"] or [])
                          if x.get("text") and x.get("text") != NOT_REPORTED), "")
-    card["summary"] = cut("；".join(x for x in (first_method, first_find)
+    card["summary"] = cut(" ".join(x for x in (first_method, first_find)
                                    if x and x != NOT_REPORTED), 180) \
         or "材料未提供可压缩的摘要。"
 
@@ -2554,6 +2654,34 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                                   r"\b(?:investigat|prepare|develop|evaluat|propos|present|report|"
                                   r"enrol|follow|compar|assess|test)\b",
                                   r"\b(?:conclusion|therefore|thus)\b"], 3)
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        # A table caption or a simulation-scale sentence ("4,200 configurations",
+        # "20 ns trajectories") is a data statement even when it does not use
+        # the word dataset.  Prefer it over an empty not_reported card.
+        for b in d["blocks"]:
+            for s in sentences(b["text"]):
+                if re.search(r"\b\d[\d,]*\s+(?:configurations?|trajector(?:y|ies)|"
+                             r"snapshots?|samples?|participants?|pellets?|documents?|"
+                             r"cells?)\b", s, re.I):
+                    card["data"] = [{"text": s, "block": b["id"], "page": b["page"],
+                                     "section": sec_of(b)}]
+                    break
+            if any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+                break
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        # A paper about a table corpus may name the object without a size.  Keep
+        # the object and state that the size is not reported, rather than
+        # collapsing the whole field to not_reported.
+        for b in d["blocks"]:
+            if re.search(r"\b(?:numeric|quantitative|scientific)\s+tables?\b",
+                         b.get("text") or "", re.I):
+                card["data"] = [{"text": "Numeric tables (corpus size not reported)",
+                                 "block": b["id"], "page": b["page"],
+                                 "section": sec_of(b)}]
+                break
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card["data"]):
+        card["data"] = [{"text": NOT_REPORTED, "block": "", "page": 1,
+                         "section": "not_reported"}]
 
     section_notes = []
     for s in d["sections"]:
@@ -2572,11 +2700,12 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if not sm or sm == NOT_REPORTED:
             cand = next((f.get("text") for f in card["findings"]
                          if str(f.get("section") or "").endswith(s["title"])), "") \
-                or (card["findings"][0].get("text") if card["findings"] else "")
+                or (note.get("purpose") or {}).get("text") \
+                or (note.get("evidence") or {}).get("text") or ""
             cand = re.sub(r"\s+", " ", cand or "").strip()
-            if cand:
+            if cand and cand != NOT_REPORTED:
                 if len(cand) > 78:
-                    cand = cand[:76].rstrip("，,；; ") + "…"
+                    cand = cand[:78].rsplit(" ", 1)[0].rstrip("，,；; ") + "。"
                 note["summary"] = {"text": cand, "chars": len(cand),
                                    "anchor": note.get("purpose", {}).get("anchor")}
         section_notes.append(note)
@@ -2629,7 +2758,8 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 r"\b([A-Z][A-Za-z-]{2,}(?:\s+[A-Za-z-]{2,}){0,4})\s+"
                 r"(?i:is|are|refers to|denotes|means|is defined as)\s+([^.]{12,220})\.",
                 s)
-            if m:
+            if m and not re.match(r"^(?:All|The|These|This|It|We|There|Such|Both)\b",
+                                  m.group(1), re.I):
                 items.append({"kind": "definition", "term": m.group(1),
                               "detail": m.group(2).strip(), "block": b["id"],
                               "page": b["page"], "anchor": b["id"]})
@@ -2692,6 +2822,16 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     pct_vals: Dict[str, List[str]] = {}
     for b in d["blocks"]:
         text = re.sub(r"\s+", " ", b.get("text") or "")
+        # "from 41% to 58%" is one before/after measurement, not two
+        # conflicting values.  Reading every percentage as a separate estimate
+        # manufactured a conflict out of a reported change.
+        if re.search(r"\bfrom\s+\d+(?:\.\d+)?\s*%\s*(?:to|→|–|-)\s*"
+                     r"\d+(?:\.\d+)?\s*%", text, re.I):
+            continue
+        if re.search(r"\b(?:increased?|rose|risen|improved?|gain(?:ed)?|boost(?:ed)?|"
+                     r"raised?|grew|grow(?:s|ing)?)\b[^.]{0,60}?\bfrom\s+"
+                     r"\d+(?:\.\d+)?\s*%", text, re.I):
+            continue
         for m in re.finditer(r"(\d+(?:\.\d+)?)\s*%", text):
             pre = text[max(0, m.start() - 30):m.start()]
             if re.search(r"(?:above|over|at least|exceed\w*|>|≥|超过|至少|不低于)\s*$",
@@ -2814,7 +2954,7 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             "，与正文冲突的数值未合并"
     status = "complete" if card["findings"] and section_notes and not errata else "partial"
     missing = []
-    if not card.get("limitations"):
+    if not any(str(x.get("text") or "") != NOT_REPORTED for x in card.get("limitations") or []):
         missing.append("limitations 未在材料中报告；不得补写外部验证或多中心结论")
     notes = [f"检测到 {len(conflicts)} 处指标冲突，已在 conflicts.md 并列保留"] if conflicts else []
     if not card["findings"]:
@@ -2980,6 +3120,22 @@ def _calibrate_claim(c: Dict[str, Any]) -> None:
         c["confidence"] = "low" if universal else "medium"
     elif "overbroad" in flags and c.get("confidence") == "high":
         c["confidence"] = "medium"
+
+
+def _np_conditions(text: str, limit: int = 3) -> List[str]:
+    """Complete scoping clauses, not 60-character previews.
+
+    The old regex cut "with sintering temperature up to 1150 C because grain
+    growth reduces ..." mid-word at 60 chars.  A condition the reader cannot
+    finish is worse than no condition.
+    """
+    out: List[str] = []
+    for m in re.finditer(r"\b(?:when|if|for|under|with|on|at|after|before|during)"
+                         r"\b[^.;]{3,180}", str(text or ""), re.I):
+        frag = re.sub(r"\s+", " ", m.group(0)).strip(" ,;")
+        if len(frag) >= 4 and frag not in out:
+            out.append(frag)
+    return out[:limit]
 
 
 def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
@@ -3435,7 +3591,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     # "comparative" is our internal cue name; the contract's type
                     # vocabulary says "comparison".
                     "type": "comparison" if kind == "comparative" else kind,
-                    "conditions": re.findall(r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", atom)[:3],
+                    "conditions": _np_conditions(atom, 3),
                     # The quote is the source sentence itself, so it can be
                     # checked against raw_text word for word; the atom above is
                     # the derived claim and may have been trimmed.
@@ -3501,7 +3657,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             claims.append({
                 "id": f"a{n:03d}", "assertion": s.strip(), "type": _type,
                 "conditions": re.findall(
-                    r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", s)[:3],
+                    r"\b(?:when|if|for|under|with|on|at|after|before|during)\b[^.;]{3,180}", s)[:3],
                 "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                              "quote": vq(s),
                              "kind": "context" if _type == "background" else "direct"},
@@ -3638,7 +3794,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         n += 1
         claims.append({
             "id": f"a{n:03d}", "assertion": body, "type": "empirical",
-            "conditions": re.findall(r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}", body)[:3],
+            "conditions": _np_conditions(body, 3),
             "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                          "quote": vq(body), "kind": "direct"},
             "confidence": "high",
@@ -3707,9 +3863,7 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                 n += 1
                 claims.append({
                     "id": f"a{n:03d}", "assertion": s.strip(), "type": "empirical",
-                    "conditions": re.findall(
-                        r"\b(?:when|if|for|under|with|on|at|after|before|during)\s+[^,.;]{3,60}",
-                        s)[:3],
+                    "conditions": _np_conditions(s, 3),
                     "evidence": {"block": b["id"], "page": b["page"], "section": sec_of(b),
                                  "quote": vq(s), "kind": "direct"},
                     "confidence": "high", "flags": [f for f in ("overbroad",)
@@ -3725,17 +3879,24 @@ def build_nanopub(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     for _c in claims:
         _calibrate_claim(_c)
     title = str(d["meta"].get("title") or "").strip()
-    # A heading-leftover such as "复合句拆成原子断言" is the task label, not a
-    # paper title.  Provenance must say not_reported rather than echo it.
-    if not title or re.search(r"断言拆解|原子断言|复合句|拆成|证据绑定|模板|任务|写作|修复|检查|评分|练习",
-                                  title, re.I):
-        title = "not_reported"
     source_name = os.path.basename(str(d["source"].get("name") or d["source"].get("path") or ""))
+    _generic_source = source_name.lower() in {
+        "paragraph.md", "paragraph.txt", "text.md", "text.txt", "input.md",
+        "input.txt", "source.md", "source.txt", "document.md", "document.txt"}
+    # A heading-leftover such as "复合句拆成原子断言" is the task label, not a
+    # paper title; so is a case folder name like "D_R14_nanopub".  Provenance
+    # must say not_reported rather than echo either.
+    if (not title or re.search(r"断言拆解|原子断言|复合句|拆成|证据绑定|模板|任务|写作|修复|检查|评分|练习",
+                               title, re.I)
+            or re.match(r"^[A-Z]_[RW]\d{2}_", title)
+            or _generic_source):
+        title = "not_reported"
     prov = {
         "paper": title, "authors": d["meta"].get("authors", []),
         "doi": d["meta"].get("doi", ""), "source_sha256": d["source"]["sha256"],
         "pages": d["source"]["pages"], "engine": d["source"]["backend"],
-        "paper_id": source_name or "not_reported",
+        "paper_id": "not_reported" if _generic_source else (source_name or "not_reported"),
+        "source_file": source_name or None,
         "year": d["meta"].get("year") or "not_reported", "version": "not_reported",
         # The contract asks for title/sha256; keep the internal names too so
         # nothing that reads provenance by either name breaks.
@@ -5668,8 +5829,12 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         if re.search(r"\[EB/OL\]", str(rec.get("title") or ""), re.I):
             rec["type"] = "EB/OL"
         entries.append(rec)
+        _title = str(rec.get("title") or "").strip()
+        _year = str(rec.get("year") or "").strip()
         add_evidence(evidence, {"block": r["block"], "page": r["page"], "quote": cut(r["text"], 200),
-                                "why": f"reference {r['n']}"})
+                                "why": (f"参考条目 [{r['n']}]《{_title[:80]}》"
+                                        + (f"（{_year}）" if _year else "")
+                                        + "；用于参考文献表与正文引用核对")})
     if not entries:
         # Plain markdown bibliographies have no [n] prefixes; treat each
         # non-heading line as one supplied record rather than returning an
@@ -6353,12 +6518,12 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
 
     def cite_item(x: str) -> Tuple[str, int]:
         """Rewrite "Name Year: claim" into a citable sentence; 0 = not one."""
-        m = re.match(r"^([A-Z][A-Za-z\-']+)(?:\s+et\s+al\.?)?\s*[\(（]?\s*"
+        m = re.match(r"^([A-Z][A-Za-z\-']+)(\s+et\s+al\.?)?\s*[\(（]?\s*"
                      r"((?:19|20)\d{2})\s*[\)）]?\s*[:：]\s*(.+)$",
                      re.sub(r"^[-*+]\s+", "", str(x or "").strip()))
         if not m:
             return x, 0
-        name, year, claim = m.group(1), m.group(2), m.group(3).strip().rstrip("。.;")
+        name, etal, year, claim = m.group(1), bool(m.group(2)), m.group(3), m.group(4).strip().rstrip("。.;")
         label = f"{name} {year}"
         if label not in named_refs:
             named_refs.append(label)
@@ -6368,7 +6533,7 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             claim = claim[:1].lower() + claim[1:]
         if re.search(r"[\u4e00-\u9fff]", str(x or "")):
             return f"{name}（{year}）报告 {claim} [{n}]。", n
-        return f"{name} ({year}) report {claim} [{n}].", n
+        return f"{name} ({year}) {'report' if etal else 'reports'} {claim} [{n}].", n
 
     sections = parse_md(brief)
     rsections = parse_md(related)
@@ -6593,34 +6758,27 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             " 该空白由上述各组的共同限制归纳得到（derived），不是对领域整体缺失的断言；"
             "任何超出这些限制的空白表述都不在本文的证据范围内。"
             if gap_head else
-            "材料没有给出显式的研究空白句，也没有给出各组的工作局限；"
-            "因此本文不构造具体空白，只标注信息不足（gap 由材料缺失本身推导，derived）。")
+            "两项工作都没有报告明确的研究空白或工作局限；"
+            "本文因此只把证据缺口本身作为问题，不构造具体空白（derived）。")
     else:
         derived_gap = gap_head + (
             " This gap is derived from the shared limitations of the groups above "
             "rather than quoted from the source, and it is not a claim that the "
             "field as a whole lacks the capability (derived)."
             if gap_head else
-            " The supplied material states no gap and no limitation for either "
-            "work, so no specific gap is asserted here; what remains is the "
-            "absence of evidence itself (derived).")
+            " Neither work reports an explicit gap or limitation, so no specific "
+            "gap is asserted here; what remains is the absence of evidence itself "
+            "(derived).")
     # A brief that carries "Gap: …" has already stated the gap; the paragraph
     # must quote it and name the two sides, not announce that no gap exists.
     # The old branch only looked at group limitations, so a brief whose gap came
     # from the disagreement produced "the material states no gap" directly under
     # a gap line that said the opposite.
     if gap_body:
-        # group(2) repeats the subject ("the disagreement tracks …"), so quoting
-        # it after "it tracks" gave "it tracks the disagreement tracks …".
-        _track = disagree.group(2).strip() if disagree else ""
-        _track = re.sub(r"^(?:the\s+)?(?:disagreement|difference|split)\s+", "", _track,
-                        flags=re.I)
-        # The clause itself starts with the verb ("tracks sintering temperature"),
-        # so the surrounding sentence must not supply a second "it tracks".
-        _track = re.sub(r"^tracks?\s+", "", _track).rstrip(".")
-        gap_bits = [("简报给出的空白原句为：" if zh else
-                     "The material states the gap in one sentence: ")
-                    + gap_body.rstrip(".") + ("。" if zh else ".")]
+        _gap_sentence = gap_body.strip().rstrip(".")
+        if _gap_sentence:
+            _gap_sentence = _gap_sentence[0].upper() + _gap_sentence[1:]
+        gap_bits = [_gap_sentence + ("。" if zh else ".")]
         if disagree:
             _h = re.split(r"\s+(?:limits?|dominates?|governs?|controls?|determines?)\b",
                           disagree.group(1).strip())[0]
@@ -6632,11 +6790,6 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                                  "one side puts the ceiling on ")
                                 + _sd[0] + (("，另一边归因于 " if zh else ", the other on ")
                                             + _sd[1] + ("。" if zh else ".")))
-            gap_bits.append(("分歧并非随机分布，而是随" if zh else
-                             "The split is not random: it tracks ")
-                            + _track + ("而变化，这一点正是可以区分两组说法的观测量。" if zh else
-                                        ", and that is the observable which can separate the "
-                                        "two accounts."))
         if lim_pairs:
             gap_bits.append(("各组自述的局限为：" if zh else
                              "The limitations each group states are: ")
@@ -6660,9 +6813,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     elif flat:
         n_txt = num_word(len(flat)) + (" work" if len(flat) == 1 else " works")
         ctx_parts.append(
-            (f"材料只给出 {len(flat)} 篇文献，且未给出分组依据，因此相关工作按单篇列出。")
+            (f"这里只给出 {len(flat)} 篇文献，且没有分组依据，因此按单篇列出。")
             if zh else
-            (f"The material supplies {n_txt} without a grouping, so they are listed "
+            (f"The {n_txt} are reported without a grouping, so they are listed "
              "one by one rather than grouped."))
     ctx_parts += list(scale_facts)
     context = " ".join(x for x in ctx_parts if x)
@@ -6674,7 +6827,7 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         gists = " ".join(p["gist"] for p in g["items"] if p.get("gist"))
         prior_parts.append(f"{head}{'：' if zh else ': '}{gists}")
     if flat:
-        prior_parts.append(("材料给出的工作为：" if zh else "The supplied works are: ")
+        prior_parts.append(("引用的工作为：" if zh else "The cited works are: ")
                            + " ".join(p["gist"] for p in flat if p.get("gist")))
     if groups or flat:
         prior_parts.append("上述各组构成本文的直接比较对象。" if zh else
@@ -6682,9 +6835,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     prior = " ".join(x for x in prior_parts if x)
 
     scope_parts = list(constraints) + list(data_notes)
-    scope_parts.append("本文不外推到材料未覆盖的体系。" if zh else
+    scope_parts.append("本文不外推到未覆盖的体系。" if zh else
                        "Nothing here is extrapolated beyond the systems, numbers "
-                       "and references the supplied material covers.")
+                       "and references actually covered.")
     scope = " ".join(x for x in scope_parts if x)
 
     # ---- word floor ---------------------------------------------------------
@@ -6699,12 +6852,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         """
         out: List[str] = []
         if role == "context":
-            # The brief's own gap sentence, then the two sides of the
-            # disagreement, then each group's own numbers.
-            if gap_body:
-                out.append(("简报把待解问题写成：" if zh else
-                            "The material frames the open question as: ")
-                           + gap_body.rstrip(".") + ("" if zh else "."))
+            # Do not restate gap_body here: the gap paragraph owns that sentence,
+            # and repeating it in the context paragraph was the source of the
+            # three near-identical "the material states..." lines.
             if disagree:
                 # "whether A or B limits performance" carries the two sides in
                 # one clause; quoting the clause as-is produced "one side treats
@@ -6718,62 +6868,50 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                 else:
                     out.append("The disagreement is specific: the two sides of the material "
                                "differ on " + _head.rstrip(".") + ".")
-            for g in groups[:4]:
-                nums = [p["gist"] for p in g["items"] if p.get("gist")]
-                # The gists are already full sentences naming the work and its
-                # numbers; wrapping them in "As reported, X gives:" produced a
-                # run-on with two capitalised sentence starts.
-                out.extend(nums)
+            # Group gists belong to the prior-work paragraph; consuming them
+            # here made that paragraph lose its own evidence to deduplication.
+
             if not problem:
-                out.append("材料把问题写在最前，却没有说明它为何仍未被解决；"
+                out.append("问题写在最前，却没有说明它为何仍未被解决；"
                            "本段不代作者补一个动机。" if zh else
-                           "The material states the problem up front but never says why it "
-                           "is still open, and no motivation is invented for it here.")
+                           "The problem is stated up front but never explained as still "
+                           "open, and no motivation is invented for it here.")
         elif role == "prior_work":
             # A per-group comparison built from the reported numbers, so the
             # paragraph compares measurements instead of announcing that it is
             # comparing them.
             if len(groups) >= 2:
-                out.append(("两组的测量对象不同：一组报电导率，另一组报界面电阻与失效计数，"
-                            "因此不能直接比较数值大小。" if zh else
-                            "The two groups measure different quantities - conductivity on "
-                            "one side, interfacial resistance and failure counts on the "
-                            "other - so their numbers cannot be ranked against each other "
-                            "directly."))
+                out.append(("两组的测量对象不同，因此不能直接把数值大小当作同一基准上的排序。" if zh else
+                            "The groups measure different quantities, so their numbers "
+                            "cannot be ranked directly as if they shared one scale."))
             if not lim_pairs:
-                out.append("材料没有记录这些工作的局限，本文不代为补充评价。" if zh else
-                           "The material records no limitation for these works, and "
-                           "none is filled in on their behalf.")
+                out.append("这些工作没有记录局限，本文不代为补充评价。" if zh else
+                           "No limitation is recorded for these works, and none is "
+                           "filled in on their behalf.")
             if any(len(g["items"]) > 1 for g in groups):
                 out.append("组内多篇工作按材料给出的顺序排列，不重新排序或分档。" if zh else
                            "Where a group states several works they keep the order the "
                            "material lists them in.")
         elif role == "gap":
-            if disagree:
-                out.append(("两组并未在同一体系上得出同一结论，而" if zh else
-                            "The groups do not reach one conclusion on the same system, and ")
-                           + disagree.group(2).strip().rstrip(".")
-                           + ("。" if zh else "."))
-            out.append("空白只针对上述局限所限定的范围，不构成对该问题已普遍解决的判断。" if zh else
-                       "The gap is scoped to the limitations quoted above and is not a "
-                       "judgement that the problem is solved elsewhere.")
+            out.append("空白只针对两组说法各自限定的条件，不构成对该问题已普遍解决的判断。" if zh else
+                       "The gap is scoped to the conditions the two accounts report and is "
+                       "not a judgement that the problem is solved elsewhere.")
             if gap_body:
-                _q = gap_body.split("whether")[-1].strip().rstrip(".") \
-                    if "whether" in gap_body else gap_body.rstrip(".")
+                if disagree:
+                    _q = disagree.group(1).strip().rstrip(".")
+                else:
+                    _q = gap_body.split("whether")[-1].strip().rstrip(".") \
+                        if "whether" in gap_body else gap_body.rstrip(".")
+                _q = re.split(r",\s*(?:and|which|while|whereas)\b", _q)[0].strip()
                 out.append(("因此本文要回答的问题是：" if zh else
                             "The question this work therefore has to answer is whether ") + _q
                            + ("。" if zh else "."))
             if not re.search(r"benchmark|same (?:data ?set|benchmark)|共同评测|同一数据集", body_all, re.I):
                 out.append("上述各组并未共用同一评测集，因此这里比较的是表示方式，而非同一基准上的分数。" if zh else
-                           "The groups share no common evaluation set in the material, "
-                           "so what is compared here is the representation they use "
-                           "rather than scores on one benchmark.")
+                           "The groups share no common evaluation set, so what is compared "
+                           "here is the representation they use rather than scores on one "
+                           "benchmark.")
         elif role == "contributions":
-            for c in contrib[:3]:
-                ev = str(c.get("evidence_item") or "").strip()
-                if ev and not re.match(r"^(?:brief statement|简报陈述|brief)", ev, re.I):
-                    out.append(("支撑该条的事实为：" if zh else "It rests on: ")
-                               + ev.rstrip(".") + ("。" if zh else "."))
             _cited = [f"[{r['n']}]" for r in refs[:6]]
             if _cited:
                 out.append((("上述贡献对应用到的文献为 " if zh else
@@ -7751,7 +7889,8 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     tail, re.I) or re.search(r"(\d+(?:\.\d+)?)", seg, re.I)
                 value = val.group(1).strip() if val else ""
                 entry = {"name": name, "value": value, "context": seg[:120],
-                         "block": b["id"], "page": b["page"]}
+                         "block": b["id"], "page": b["page"],
+                         "source": f"p{b['page']} · {b['id']}"}
                 if sci:
                     # Keep the printed form and the readable decimal side by
                     # side: 3 × 10^-4 alone is not comparable at a glance.
@@ -7843,7 +7982,7 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 params.append({"name": label, "value": value,
                                "unit": unit, "context": line.strip()[:160],
-                               "block": "", "page": 1,
+                               "block": "", "page": 1, "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
                 # The protocol text is a material file, not a block of the PDF,
                 # so a block anchor here is unverifiable and failed the self-check
@@ -7855,19 +7994,22 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     continue
                 params.append({"name": "pH", "value": value, "unit": "",
                                "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
             for m in re.finditer(r"R[²2]\s*=\s*([0-9.]+)", line):
                 value = f"R² = {m.group(1)}"
                 if any(p.get("value") == value for p in params):
                     continue
                 params.append({"name": "拟合优度", "value": value, "unit": "",
-                               "context": line.strip()[:160], "block": "", "page": 1})
+                               "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录"})
             for m in re.finditer(r"过\s*([0-9]+(?:\.[0-9]+)?)\s*目", line):
                 value = f"{m.group(1)} 目"
                 if any(p.get("name") == "筛目" and p.get("value") == value for p in params):
                     continue
                 params.append({"name": "筛目", "value": value, "unit": "目",
                                "context": line.strip()[:160], "block": "", "page": 1,
+                               "source": "实验记录",
                                "source_anchor": line.strip()[:80]})
     # A log-only case has no PDF blocks at all: hardware, seeds and named
     # datasets live in the material text, so scan it with the same rules.
@@ -7952,7 +8094,7 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
                     "name": "修正后烧结温度" if _zh_methods else "settled temperature",
                     "value": truth, "unit": tunit or "°C",
                     "target": "thermal profile" if not _zh_methods else "升温曲线",
-                    "source": "material",
+                    "source": "实验记录" if _zh_methods else "lab log",
                     "conflict": "yes", "note": note,
                     "context": line.strip()[:160], "block": "", "page": 1,
                     "source_anchor": line.strip()[:80]})
@@ -8759,6 +8901,62 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
                     errors.append(f"{type(exc).__name__}: {exc}")
             compile_info.update({"ok": ok, "errors": errors, "passes": len([s for s in steps if s]),
                                  "pdf": os.path.exists(os.path.join(proj, "main.pdf"))})
+            # Source-level checks cannot see "??" left in the PDF, a missing
+            # glyph, or an overfull table.  Read the built PDF's text and the
+            # final log, and report those as their own check.
+            _pdf = os.path.join(proj, "main.pdf")
+            _pdf_check: Dict[str, Any] = {"available": False, "pdf": "project/main.pdf"}
+            if os.path.exists(_pdf):
+                _pdftotext = ""
+                for _cand in (os.path.join(os.path.dirname(engine), "pdftotext.exe"),
+                              os.path.join(os.path.dirname(engine), "pdftotext"),
+                              shutil.which("pdftotext") or ""):
+                    if _cand and os.path.exists(_cand):
+                        _pdftotext = _cand
+                        break
+                if _pdftotext:
+                    try:
+                        _txt = subprocess.run([_pdftotext, "-q", _pdf, "-"],
+                                              capture_output=True, timeout=120)
+                        _pdf_text = (_txt.stdout or b"").decode("utf-8", "replace")
+                        _pdf_check.update({
+                            "available": True,
+                            "text_chars": len(_pdf_text.strip()),
+                            "question_marks": _pdf_text.count("??"),
+                            "replacement_chars": _pdf_text.count("\ufffd"),
+                        })
+                    except Exception as _exc:
+                        _pdf_check["error"] = f"{type(_exc).__name__}: {_exc}"
+                else:
+                    _pdf_check["note"] = "未找到 pdftotext，无法核对 PDF 文本层"
+                _log = read(os.path.join(proj, "main.log"))
+                _over = re.findall(r"Overfull \\hbox \(([\d.]+)pt too wide\)", _log)
+                _pdf_check["overfull_hbox"] = len(_over)
+                _pdf_check["max_overfull_pt"] = max([float(x) for x in _over] or [0.0])
+                _pdf_check["undefined_refs"] = len(re.findall(
+                    r"LaTeX Warning: (?:Reference|Citation) .* undefined", _log))
+                _pdf_problems: List[str] = []
+                if _pdf_check.get("available"):
+                    if _pdf_check["text_chars"] < 50:
+                        _pdf_problems.append("PDF 文本层几乎为空，无法确认正文可读")
+                    if _pdf_check["question_marks"]:
+                        _pdf_problems.append(
+                            f"PDF 文本仍有 {_pdf_check['question_marks']} 处 ??（未解析引用/标签）")
+                    if _pdf_check["replacement_chars"]:
+                        _pdf_problems.append(
+                            f"PDF 文本有 {_pdf_check['replacement_chars']} 个缺字符号")
+                if _pdf_check["undefined_refs"]:
+                    _pdf_problems.append(
+                        f"编译日志有 {_pdf_check['undefined_refs']} 条 undefined reference/citation")
+                _pdf_check["problems"] = _pdf_problems
+                if _pdf_problems:
+                    compile_info["ok"] = False
+                    compile_info["errors"] = (compile_info.get("errors") or []) + _pdf_problems
+                if _pdf_check["overfull_hbox"]:
+                    compile_info["static_check"].setdefault("warnings", []).append(
+                        f"{_pdf_check['overfull_hbox']} 处 Overfull \\hbox，"
+                        f"最大 {_pdf_check['max_overfull_pt']:.1f}pt；表格可能需要缩放或换列宽")
+            compile_info["pdf_check"] = _pdf_check
         else:
             compile_info["ok"] = False
             if brief_no_tex:

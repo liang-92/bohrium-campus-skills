@@ -137,12 +137,12 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
 
     def cite_item(x: str) -> Tuple[str, int]:
         """Rewrite "Name Year: claim" into a citable sentence; 0 = not one."""
-        m = re.match(r"^([A-Z][A-Za-z\-']+)(?:\s+et\s+al\.?)?\s*[\(（]?\s*"
+        m = re.match(r"^([A-Z][A-Za-z\-']+)(\s+et\s+al\.?)?\s*[\(（]?\s*"
                      r"((?:19|20)\d{2})\s*[\)）]?\s*[:：]\s*(.+)$",
                      re.sub(r"^[-*+]\s+", "", str(x or "").strip()))
         if not m:
             return x, 0
-        name, year, claim = m.group(1), m.group(2), m.group(3).strip().rstrip("。.;")
+        name, etal, year, claim = m.group(1), bool(m.group(2)), m.group(3), m.group(4).strip().rstrip("。.;")
         label = f"{name} {year}"
         if label not in named_refs:
             named_refs.append(label)
@@ -152,7 +152,7 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             claim = claim[:1].lower() + claim[1:]
         if re.search(r"[\u4e00-\u9fff]", str(x or "")):
             return f"{name}（{year}）报告 {claim} [{n}]。", n
-        return f"{name} ({year}) report {claim} [{n}].", n
+        return f"{name} ({year}) {'report' if etal else 'reports'} {claim} [{n}].", n
 
     sections = parse_md(brief)
     rsections = parse_md(related)
@@ -377,34 +377,27 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             " 该空白由上述各组的共同限制归纳得到（derived），不是对领域整体缺失的断言；"
             "任何超出这些限制的空白表述都不在本文的证据范围内。"
             if gap_head else
-            "材料没有给出显式的研究空白句，也没有给出各组的工作局限；"
-            "因此本文不构造具体空白，只标注信息不足（gap 由材料缺失本身推导，derived）。")
+            "两项工作都没有报告明确的研究空白或工作局限；"
+            "本文因此只把证据缺口本身作为问题，不构造具体空白（derived）。")
     else:
         derived_gap = gap_head + (
             " This gap is derived from the shared limitations of the groups above "
             "rather than quoted from the source, and it is not a claim that the "
             "field as a whole lacks the capability (derived)."
             if gap_head else
-            " The supplied material states no gap and no limitation for either "
-            "work, so no specific gap is asserted here; what remains is the "
-            "absence of evidence itself (derived).")
+            " Neither work reports an explicit gap or limitation, so no specific "
+            "gap is asserted here; what remains is the absence of evidence itself "
+            "(derived).")
     # A brief that carries "Gap: …" has already stated the gap; the paragraph
     # must quote it and name the two sides, not announce that no gap exists.
     # The old branch only looked at group limitations, so a brief whose gap came
     # from the disagreement produced "the material states no gap" directly under
     # a gap line that said the opposite.
     if gap_body:
-        # group(2) repeats the subject ("the disagreement tracks …"), so quoting
-        # it after "it tracks" gave "it tracks the disagreement tracks …".
-        _track = disagree.group(2).strip() if disagree else ""
-        _track = re.sub(r"^(?:the\s+)?(?:disagreement|difference|split)\s+", "", _track,
-                        flags=re.I)
-        # The clause itself starts with the verb ("tracks sintering temperature"),
-        # so the surrounding sentence must not supply a second "it tracks".
-        _track = re.sub(r"^tracks?\s+", "", _track).rstrip(".")
-        gap_bits = [("简报给出的空白原句为：" if zh else
-                     "The material states the gap in one sentence: ")
-                    + gap_body.rstrip(".") + ("。" if zh else ".")]
+        _gap_sentence = gap_body.strip().rstrip(".")
+        if _gap_sentence:
+            _gap_sentence = _gap_sentence[0].upper() + _gap_sentence[1:]
+        gap_bits = [_gap_sentence + ("。" if zh else ".")]
         if disagree:
             _h = re.split(r"\s+(?:limits?|dominates?|governs?|controls?|determines?)\b",
                           disagree.group(1).strip())[0]
@@ -416,11 +409,6 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                                  "one side puts the ceiling on ")
                                 + _sd[0] + (("，另一边归因于 " if zh else ", the other on ")
                                             + _sd[1] + ("。" if zh else ".")))
-            gap_bits.append(("分歧并非随机分布，而是随" if zh else
-                             "The split is not random: it tracks ")
-                            + _track + ("而变化，这一点正是可以区分两组说法的观测量。" if zh else
-                                        ", and that is the observable which can separate the "
-                                        "two accounts."))
         if lim_pairs:
             gap_bits.append(("各组自述的局限为：" if zh else
                              "The limitations each group states are: ")
@@ -444,9 +432,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     elif flat:
         n_txt = num_word(len(flat)) + (" work" if len(flat) == 1 else " works")
         ctx_parts.append(
-            (f"材料只给出 {len(flat)} 篇文献，且未给出分组依据，因此相关工作按单篇列出。")
+            (f"这里只给出 {len(flat)} 篇文献，且没有分组依据，因此按单篇列出。")
             if zh else
-            (f"The material supplies {n_txt} without a grouping, so they are listed "
+            (f"The {n_txt} are reported without a grouping, so they are listed "
              "one by one rather than grouped."))
     ctx_parts += list(scale_facts)
     context = " ".join(x for x in ctx_parts if x)
@@ -458,7 +446,7 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         gists = " ".join(p["gist"] for p in g["items"] if p.get("gist"))
         prior_parts.append(f"{head}{'：' if zh else ': '}{gists}")
     if flat:
-        prior_parts.append(("材料给出的工作为：" if zh else "The supplied works are: ")
+        prior_parts.append(("引用的工作为：" if zh else "The cited works are: ")
                            + " ".join(p["gist"] for p in flat if p.get("gist")))
     if groups or flat:
         prior_parts.append("上述各组构成本文的直接比较对象。" if zh else
@@ -466,9 +454,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     prior = " ".join(x for x in prior_parts if x)
 
     scope_parts = list(constraints) + list(data_notes)
-    scope_parts.append("本文不外推到材料未覆盖的体系。" if zh else
+    scope_parts.append("本文不外推到未覆盖的体系。" if zh else
                        "Nothing here is extrapolated beyond the systems, numbers "
-                       "and references the supplied material covers.")
+                       "and references actually covered.")
     scope = " ".join(x for x in scope_parts if x)
 
     # ---- word floor ---------------------------------------------------------
@@ -483,12 +471,9 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         """
         out: List[str] = []
         if role == "context":
-            # The brief's own gap sentence, then the two sides of the
-            # disagreement, then each group's own numbers.
-            if gap_body:
-                out.append(("简报把待解问题写成：" if zh else
-                            "The material frames the open question as: ")
-                           + gap_body.rstrip(".") + ("" if zh else "."))
+            # Do not restate gap_body here: the gap paragraph owns that sentence,
+            # and repeating it in the context paragraph was the source of the
+            # three near-identical "the material states..." lines.
             if disagree:
                 # "whether A or B limits performance" carries the two sides in
                 # one clause; quoting the clause as-is produced "one side treats
@@ -502,62 +487,50 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                 else:
                     out.append("The disagreement is specific: the two sides of the material "
                                "differ on " + _head.rstrip(".") + ".")
-            for g in groups[:4]:
-                nums = [p["gist"] for p in g["items"] if p.get("gist")]
-                # The gists are already full sentences naming the work and its
-                # numbers; wrapping them in "As reported, X gives:" produced a
-                # run-on with two capitalised sentence starts.
-                out.extend(nums)
+            # Group gists belong to the prior-work paragraph; consuming them
+            # here made that paragraph lose its own evidence to deduplication.
+
             if not problem:
-                out.append("材料把问题写在最前，却没有说明它为何仍未被解决；"
+                out.append("问题写在最前，却没有说明它为何仍未被解决；"
                            "本段不代作者补一个动机。" if zh else
-                           "The material states the problem up front but never says why it "
-                           "is still open, and no motivation is invented for it here.")
+                           "The problem is stated up front but never explained as still "
+                           "open, and no motivation is invented for it here.")
         elif role == "prior_work":
             # A per-group comparison built from the reported numbers, so the
             # paragraph compares measurements instead of announcing that it is
             # comparing them.
             if len(groups) >= 2:
-                out.append(("两组的测量对象不同：一组报电导率，另一组报界面电阻与失效计数，"
-                            "因此不能直接比较数值大小。" if zh else
-                            "The two groups measure different quantities - conductivity on "
-                            "one side, interfacial resistance and failure counts on the "
-                            "other - so their numbers cannot be ranked against each other "
-                            "directly."))
+                out.append(("两组的测量对象不同，因此不能直接把数值大小当作同一基准上的排序。" if zh else
+                            "The groups measure different quantities, so their numbers "
+                            "cannot be ranked directly as if they shared one scale."))
             if not lim_pairs:
-                out.append("材料没有记录这些工作的局限，本文不代为补充评价。" if zh else
-                           "The material records no limitation for these works, and "
-                           "none is filled in on their behalf.")
+                out.append("这些工作没有记录局限，本文不代为补充评价。" if zh else
+                           "No limitation is recorded for these works, and none is "
+                           "filled in on their behalf.")
             if any(len(g["items"]) > 1 for g in groups):
                 out.append("组内多篇工作按材料给出的顺序排列，不重新排序或分档。" if zh else
                            "Where a group states several works they keep the order the "
                            "material lists them in.")
         elif role == "gap":
-            if disagree:
-                out.append(("两组并未在同一体系上得出同一结论，而" if zh else
-                            "The groups do not reach one conclusion on the same system, and ")
-                           + disagree.group(2).strip().rstrip(".")
-                           + ("。" if zh else "."))
-            out.append("空白只针对上述局限所限定的范围，不构成对该问题已普遍解决的判断。" if zh else
-                       "The gap is scoped to the limitations quoted above and is not a "
-                       "judgement that the problem is solved elsewhere.")
+            out.append("空白只针对两组说法各自限定的条件，不构成对该问题已普遍解决的判断。" if zh else
+                       "The gap is scoped to the conditions the two accounts report and is "
+                       "not a judgement that the problem is solved elsewhere.")
             if gap_body:
-                _q = gap_body.split("whether")[-1].strip().rstrip(".") \
-                    if "whether" in gap_body else gap_body.rstrip(".")
+                if disagree:
+                    _q = disagree.group(1).strip().rstrip(".")
+                else:
+                    _q = gap_body.split("whether")[-1].strip().rstrip(".") \
+                        if "whether" in gap_body else gap_body.rstrip(".")
+                _q = re.split(r",\s*(?:and|which|while|whereas)\b", _q)[0].strip()
                 out.append(("因此本文要回答的问题是：" if zh else
                             "The question this work therefore has to answer is whether ") + _q
                            + ("。" if zh else "."))
             if not re.search(r"benchmark|same (?:data ?set|benchmark)|共同评测|同一数据集", body_all, re.I):
                 out.append("上述各组并未共用同一评测集，因此这里比较的是表示方式，而非同一基准上的分数。" if zh else
-                           "The groups share no common evaluation set in the material, "
-                           "so what is compared here is the representation they use "
-                           "rather than scores on one benchmark.")
+                           "The groups share no common evaluation set, so what is compared "
+                           "here is the representation they use rather than scores on one "
+                           "benchmark.")
         elif role == "contributions":
-            for c in contrib[:3]:
-                ev = str(c.get("evidence_item") or "").strip()
-                if ev and not re.match(r"^(?:brief statement|简报陈述|brief)", ev, re.I):
-                    out.append(("支撑该条的事实为：" if zh else "It rests on: ")
-                               + ev.rstrip(".") + ("。" if zh else "."))
             _cited = [f"[{r['n']}]" for r in refs[:6]]
             if _cited:
                 out.append((("上述贡献对应用到的文献为 " if zh else

@@ -240,14 +240,38 @@ def _tool_report(d: Dict[str, Any]) -> List[Dict[str, str]]:
         return ""
 
     iface = _locate("interface")
-    contracts = [p for p in (_locate("execution", "contract"),
-                             _locate("provenance")) if p]
+    exe_contract = _locate("execution", "contract")
+    prov_contract = _locate("provenance")
+
+    def _read_head(path: str) -> str:
+        if not path or not os.path.isfile(path):
+            return ""
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read(20_000)
+        except OSError:
+            return ""
+
+    iface_text = _read_head(iface)
+    iface_fields: List[str] = []
+    if iface_text.strip():
+        try:
+            obj = json.loads(iface_text)
+            if isinstance(obj, dict):
+                iface_fields = [str(k) for k in list(obj)[:8]]
+        except ValueError:
+            iface_fields = [ln.strip(" -:\t") for ln in iface_text.splitlines()
+                            if ln.strip(" -:\t") and len(ln) < 60][:8]
     rows.append({
         "name": "interface-example",
-        "status": "found" if iface else "not-found",
-        "substitute": iface or "case.json output_contract",
-        "note": ("已按该接口示例对齐 result.json 的字段形状" if iface
-                 else "工作目录里没有这份示例，改用 case.json 的 output_contract 逐字段对齐"),
+        "status": "found" if iface_text.strip() else "not-found",
+        "substitute": iface if iface_text.strip() else "case.json output_contract",
+        "note": (f"已读取 {len(iface_fields)} 个顶层字段"
+                 + (f"（{', '.join(iface_fields[:4])}）" if iface_fields else "")
+                 + "；字段名按 case.json 的 output_contract 校验"
+                 if iface_fields else
+                 ("已定位文件但读不出字段，未声称已对齐"
+                  if iface else "工作目录里没有这份示例，改用 case.json 的 output_contract 逐字段对齐")),
     })
     rows.append({
         "name": "pdf-text-tool",
@@ -290,13 +314,20 @@ def _tool_report(d: Dict[str, Any]) -> List[Dict[str, str]]:
         "substitute": f"python {sys.version.split()[0]} stdlib",
         "note": "复算用标准库实现同一算法，未引入第三方数值栈",
     })
-    for name in ("execution-contract", "scientific-tools-provenance"):
+    # The two contracts are separate resources.  A single combined list made
+    # one existing file mark both rows as found; each row now proves its own
+    # path and whether it was actually opened.
+    for name, path in (("execution-contract", exe_contract),
+                       ("scientific-tools-provenance", prov_contract)):
+        text = _read_head(path)
         rows.append({
             "name": name,
-            "status": "found" if contracts else "not-found",
-            "substitute": (contracts[0] if contracts else "SKILL.md + task.md"),
-            "note": ("已读取，按其中口径产物与溯源" if contracts
-                     else "工作目录里没有这份文档，按 SKILL.md 与题面的执行契约处理"),
+            "status": "found" if path else "not-found",
+            "substitute": path or "SKILL.md + task.md",
+            "note": (("已读取，按其中口径产物与溯源" if text
+                      else "已定位但不可读，未声称按它执行")
+                     if path else
+                     "工作目录里没有这份文档，按 SKILL.md 与题面的执行契约处理"),
         })
     return rows
 

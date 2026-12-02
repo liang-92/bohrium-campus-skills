@@ -9,12 +9,75 @@
 
 ---
 
+## v4D — 2026-12-02 · 全量修复审计清单（notes/parse/ab/tools/intro/refs/latex/methods/nanopub）
+
+**范围**：不新增题型，只修审计确认的“结构完整但内容错”的缺陷；`core/` 改完统一
+`tools/build_skills.py` 重建十个包。
+
+### 1. notes：分类、空字段与假冲突
+
+- `limitation` 不再把 “does not help on narrow tables” 这类否定结果当局限；只有
+  Limitations 小节或显式 `limitation/limited to/caveat/single publisher` 才收。
+- `data` 不再把 “All tables are from a single publisher” 当数据集；优先表格标题里的
+  “4,200 configurations / 20 ns trajectories”，其次“Numeric tables (corpus size not
+  reported)”，最后才 `not_reported`。
+- 41% → 58% 识别为前后测变化，不再生成 `conflicts`。
+- section note 先取 result 再取 evidence，避免 `6 columns` 把结果句抢走；Method 的
+  summary 不再借用 Introduction 的 finding；summary 去掉 `…` 截断，改为完整短句。
+
+### 2. parse：表格末行数值粘正文
+
+- 当 body block 与表格 bbox 相交，且首 token 是表内单元格时，剥掉该前缀并记
+  `table_prefix_removed`；`3.0 Error bars...` 恢复为 `Error bars...`，`doc.md` 与
+  `content.blocks` 同步清理。
+
+### 3. ab.py：计量口径与输出
+
+- `_prose` 补 `intro_cited.md`、`methods.md`；正文为空时 `text_coverage=None`，不再
+  出现 `chars=0` 却覆盖率 1.0。
+- 新增 `citations_added`、`claims_supported`、`chars` 三行；报告从 8 行扩到 11 行，
+  与 README 的“十一行”一致。
+- `--out` 不存在时自动建目录；`--source` 已给但源文无数字时，caveat 不再误报
+  “没给 --source”。
+
+### 4. tools_used：资源读取与契约分开
+
+- `interface-example` 只有真正读到内容才写“已读取 N 个字段”，不再“找到即对齐”。
+- `execution-contract` 与 `scientific-tools-provenance` 各自定位、各自读取；一份存在
+  不再把两份都标 found。
+
+### 5. intro / refs：模板腔与弱引用
+
+- 删除 gap 段对 `gap_body` 的重复引用、`It rests on:` 填充句和硬编码的电池领域比较；
+  `Chen (2021) reports` 单复数修正；gap 问句不再带 “and the disagreement tracks...”。
+- 引用插入门槛改为：背景句至少 2 个实词；单实词仅允许“综述 + 仍有争议”的概述；
+  S04 这类“方法/数值结果”不再硬插；每条 evidence 的 `why` 带题名与年份。
+
+### 6. latex / methods / nanopub
+
+- latex 编译后读 PDF 文本与 `main.log`：`??`、缺字符号、undefined ref/citation 记
+  problem；Overfull hbox 记 warning；`fix_report.md` 新增“PDF 文本校验”一节。
+- methods `params.csv` 的 `source` 只写“实验记录/p1 · bNNN”，不再把整句 note 塞进
+  source；冲突段按参数基名合并，不再同一段重复两遍。
+- nanopub `conditions` 取完整 180 字子句，不再 60 字截断；`premise` 带参数名
+  （`sintering temperature up to 1150 C`）；`por` 取 `sintering temperature` 等短语；
+  无方法可依的结论不发布为 nanopublication，provenance 不再用 `paragraph.md` 冒充
+  论文题名，改记 `not_reported` + `source_file`。
+
+### 回归
+
+- `_test/cases/run_cases.py`：18/18。
+- `_eval` 12 例：A–L 全部 `status=success`、`effect=40.0`、`content=100%`；
+  L_R01_scan 按设计 `unable`。
+
+---
+
 ## v4C — 2026-12-02 · 规则变数据、证据变逐条、触发与差异写进材料
 
 三处都是「材料层面能拿分、但之前根本没做」的：生态贡献里的资源可复用性、
 实际效果里的可核验性、创新增益里的证据。
 
-### 1. 227 条改稿规则 + 78 条术语变成数据文件（`rules/`）
+### 1. 228 条改稿规则 + 78 条术语变成数据文件（`rules/`）
 
 **原来**：`POLISH_RULES`（89 条）、`GENERAL_EDIT_RULES`（139 条）写在
 `core/paperkit/deliver.py`，术语表写在 `translations.py`。别人想复用这套规则，
@@ -84,7 +147,7 @@ PK_RULES_DIR=.tmp/rules → 表里只留一条 `results is → results are`
 ### 新增 `scripts/ab.py`（十个包都带）
 
 `python3 scripts/ab.py --base <对照输出> --skill <本Skill输出> --source <原文>`，
-在同一段代码下重算六个计数器，出 `ab_report.md`：
+在同一段代码下重算当时的六个计数器，出 `ab_report.md`：
 
 | 计数器 | 怎么算 |
 |---|---|
@@ -107,7 +170,7 @@ PK_RULES_DIR=.tmp/rules → 表里只留一条 `results is → results are`
 
 ### `SKILL.md` 的「对照与复核」补上真命令
 
-原来只写了四步协议，没给工具。现在直接给 `ab.py` 调用式与六个计数器的含义。
+原来只写了四步协议，没给工具。现在直接给 `ab.py` 调用式与当时六个计数器的含义。
 
 **回归**：12 例全跑，11 例 `success` + `effect 40.0` + `rel 10` + `contract ok` + `content 100%`，
 `L_R01_scan` 仍 `unable` + 40.0。包体 24 → 26 文件、约 875–900KB，仍在 50 文件 / 2MB 内。

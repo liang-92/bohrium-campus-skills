@@ -254,8 +254,8 @@ poppler，缺什么会在 `run.log` 和 `coverage.json` 里写明，不会静默
 python3 scripts/ab.py --base <control_out> --skill <skill_out> --source /input/paper.txt
 ```
 
-`ab.py` 在**同一段代码**下重算六个计数器——契约字段已填数、可回查证据条数、块级定位数、
-字符覆盖率、源文件数字被保留数、引用编号被保留数——写成 `ab_report.md`，
+`ab.py` 在**同一段代码**下重算十一行（运行状态 + 契约字段、证据条数、块级定位、
+字符覆盖率、可读字符数、数字守恒、引用保留、引用新增、带依据引用、不确定项），写成 `ab_report.md`，
 并逐项判「A 更好 / B 更好 / 持平」。它只比数量与守恒，不比文风；
 报告末尾自带「这份报告不能证明什么」一节，没有 `--source` 时数字与引用两栏留「—」，
 不要读成「没丢」。
@@ -336,7 +336,7 @@ INNOVATION = {
     "polish": [
         ("限定强度守恒", "`strength_map.csv` 逐句比对改动前后断言强度；`proves → indicates` 这类降级必须留痕"),
         ("保护令牌", "数字、单位、`[n]` 引用、公式先锁定再改写，改完原样装回"),
-        ("规则即数据", "227 条规则在 `rules/edits.tsv`，可审、可加、可 diff；不是藏在代码里的黑箱"),
+        ("规则即数据", "228 条规则在 `rules/edits.tsv`，可审、可加、可 diff；不是藏在代码里的黑箱"),
         ("逐句审阅", "`polish_audit.md` 对每一句给「改 / 不改 + 理由」，不改也是一种结论"),
     ],
     "refs": [
@@ -602,7 +602,7 @@ def fix(s):
 def write_rules(out: str, skill: dict) -> int:
     """Export the rule tables the runtime actually reads.
 
-    Only two modes have tables worth publishing: polish (227 edit rules) and
+    Only two modes have tables worth publishing: polish (228 edit rules) and
     translate (78 terms).  Shipping them as readable data is the difference
     between "reusable" and "please read my 360KB module".
     """
@@ -669,7 +669,7 @@ README = """# {title} — {challenge}
 ## 三十秒跑通
 
 ```bash
-cd "$(dirname "$0")"                      # 本包根目录
+cd "$(dirname "${{BASH_SOURCE[0]:-$0}}")"   # 本包根目录（bash/zsh 均可用）
 python3 scripts/run.py --probe            # 先看这台机器有什么
 python3 scripts/run.py --input /input --out /app/output
 python3 scripts/verify.py --out /app/output --kind {verify_kind}
@@ -685,7 +685,8 @@ python3 scripts/verify.py --out /app/output --kind {verify_kind}
 python3 scripts/ab.py --base out_base --skill out_skill --source /input/paper.txt
 ```
 
-六个计数器（契约字段、证据条数、块级定位、字符覆盖率、数字守恒、引用守恒）在两个目录上
+十一行（运行状态 + 契约字段、证据条数、块级定位、字符覆盖率、可读字符数、
+数字守恒、引用保留、引用新增、带依据引用、不确定项）在两个目录上
 用同一段代码重算，结果写进 `ab_report.md`。**它只比数量与守恒，不比文风**；
 报告末尾会主动列出「这份报告不能证明什么」，别把「—」读成「没丢」。
 
@@ -709,7 +710,7 @@ def write_readme(out: str, skill: dict) -> None:
     short = (skill.get("when") or [""])[0]
     rules_row = ""
     if skill["mode"] == "polish":
-        rules_row = ("| `rules/edits.tsv` | 227 条改稿规则（正则 / 替换 / 类型 / 理由），"
+        rules_row = ("| `rules/edits.tsv` | 228 条改稿规则（正则 / 替换 / 类型 / 理由），"
                      "运行时真读这张表 | 是（改表即改行为） |")
     elif skill["mode"] == "translate":
         rules_row = ("| `rules/glossary.csv` | 英中术语对照表，运行时真读这张表 | "

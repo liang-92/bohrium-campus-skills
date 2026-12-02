@@ -3,7 +3,7 @@
     python3 scripts/ab.py --base out_base --skill out_skill [--source paper.txt]
 
 The rubric asks for gain that can be verified under identical conditions, so the
-comparison has to be mechanical: same case, same source, the same six counters,
+comparison has to be mechanical: same case, same source, the same counters,
 and every counter recomputed from the artifacts — never from a self-description.
 Both sides are read with the same code, so a difference can only come from the
 run, not from the measurement.
@@ -15,6 +15,8 @@ produced; it says nothing about which side won.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import re
@@ -50,10 +52,16 @@ def _read(d: str, name: str, limit: int = 400_000) -> str:
 
 
 def _prose(d: str) -> str:
-    """The text a reviewer would read, across whichever deliverable exists."""
-    for name in ("revised.md", "manuscript_cited.md", "body.md", "notes.md",
-                 "draft.md", "content.tex", "main.tex", "bilingual_parallel.md",
-                 "graph.json", "nanopubs.json", "summary.md"):
+    """The text a reviewer would read, across whichever deliverable exists.
+
+    The old list omitted `intro_cited.md` and `methods.md`; those two profiles
+    then reported `chars=0` while `verbatim.ratio` was still 1.0, which looked
+    like a perfect score for an empty deliverable.
+    """
+    for name in ("revised.md", "manuscript_cited.md", "intro_cited.md",
+                 "methods.md", "body.md", "notes.md", "draft.md", "content.tex",
+                 "main.tex", "bilingual_parallel.md", "graph.json",
+                 "nanopubs.json", "summary.md"):
         t = _read(d, name)
         if t.strip():
             return t
@@ -99,22 +107,51 @@ def profile(d: str, source: str = "") -> Dict[str, Any]:
 
     src_cites = set(CITE.findall(source)) if source else set()
     out_cites = set(CITE.findall(text))
+    claims_supported = _claims_supported(d)
     return {
         "dir": os.path.abspath(d),
         "has_result": bool(res),
+        "source_given": bool(source),
         "status": res.get("status") or "-",
         "contract_declared": dec,
         "contract_filled": fil,
         "evidence_items": len(res.get("evidence") or []),
         "block_ids": len(blocks),
-        "text_coverage": cov,
+        "text_coverage": cov if text.strip() else None,
         "chars": len(text),
         "numbers_in_source": len(src_nums),
         "numbers_kept": kept,
         "citations_in_source": len(src_cites),
         "citations_kept": len(src_cites & out_cites) if src_cites else None,
+        "citations_added": len(out_cites - src_cites),
+        "claims_supported": claims_supported,
         "uncertainty_notes": len(((res.get("uncertainty") or {}).get("notes")) or []),
     }
+
+
+def _claims_supported(d: str) -> int:
+    """Rows that bind a claim to a concrete citation and a reason.
+
+    `citations_kept` only counts brackets already present in the source, so for
+    paper-refs — whose job is adding citations to an uncited draft — it is
+    structurally empty.  This counter reads the placement/map CSV instead.
+    """
+    n = 0
+    for name in ("citation_placement.csv", "citation_map.csv"):
+        text = _read(d, name)
+        if not text.strip():
+            continue
+        try:
+            rows = list(csv.DictReader(io.StringIO(text)))
+        except csv.Error:
+            continue
+        for row in rows:
+            ref = (row.get("inserted_ref") or row.get("reference")
+                   or row.get("citation") or row.get("citation_index") or "").strip()
+            why = (row.get("reason") or row.get("why") or "").strip()
+            if ref and ref not in {"-", "—", "none"} and why:
+                n += 1
+    return n
 
 
 def _fmt(v: Any) -> str:
@@ -131,8 +168,11 @@ ROWS = [
     ("evidence_items", "可回查证据条数", "higher"),
     ("block_ids", "带块号的定位数", "higher"),
     ("text_coverage", "字符覆盖率（对源文件）", "higher"),
+    ("chars", "可读正文字符数", "higher"),
     ("numbers_kept", "源文件数字被保留数", "higher"),
     ("citations_kept", "引用编号被保留数", "higher"),
+    ("citations_added", "新增引用编号数", "higher"),
+    ("claims_supported", "带依据的引用条数", "higher"),
     ("uncertainty_notes", "主动标注的不确定项", "higher"),
 ]
 
@@ -173,8 +213,17 @@ def report(a: Dict[str, Any], b: Dict[str, Any]) -> str:
     caveats = []
     if not a["has_result"]:
         caveats.append("A 目录里没有 `result.json`：对照侧可能没跑完，这些数字不代表它的能力上限。")
-    if not a["numbers_in_source"]:
+    if not a.get("source_given") and not b.get("source_given"):
         caveats.append("没给 `--source`：数字与引用守恒两项为空，别把「—」读成「没丢」。")
+    elif a.get("source_given") and not a["numbers_in_source"]:
+        caveats.append("给了 `--source`，但源文里没有可配对的数字；数字守恒一栏为「—」，"
+                       "不是「没丢」。")
+    if b["chars"] == 0:
+        caveats.append("B 没有可读正文（所有已知产物名都为空）；字符覆盖率一栏即使显示 1.0 "
+                       "也不代表正文被保留。")
+    if b.get("source_given") and b["citations_in_source"] == 0 and b["citations_added"]:
+        caveats.append("源文没有现成引用编号；「引用被保留」为「—」只说明没有可保留的编号，"
+                       "新增引用看「新增引用编号数」与「带依据的引用条数」。")
     if b["text_coverage"] is None:
         caveats.append("B 没有 `verbatim.ratio`：该 profile 不做字符账本，覆盖率一栏不适用。")
     if caveats:
@@ -218,7 +267,9 @@ def main(argv: List[str] | None = None) -> int:
     if args.json:
         print(json.dumps({"base": a, "skill": b}, ensure_ascii=False, indent=2))
     md = report(a, b)
-    dest = os.path.join(args.out or os.getcwd(), "ab_report.md")
+    dest_dir = args.out or os.getcwd()
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, "ab_report.md")
     with open(dest, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(md)
     if not args.json:

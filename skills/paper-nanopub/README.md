@@ -23,7 +23,7 @@ Nanopublication / 原子断言 / 论断抽取 / 证据绑定；把论文拆成�
 ## 三十秒跑通
 
 ```bash
-cd "$(dirname "$0")"                      # 本包根目录
+cd "$(dirname "${BASH_SOURCE[0]:-$0}")"   # 本包根目录（bash/zsh 均可用）
 python3 scripts/run.py --probe            # 先看这台机器有什么
 python3 scripts/run.py --input /input --out /app/output
 python3 scripts/verify.py --out /app/output --kind nanopub
@@ -39,7 +39,8 @@ python3 scripts/verify.py --out /app/output --kind nanopub
 python3 scripts/ab.py --base out_base --skill out_skill --source /input/paper.txt
 ```
 
-六个计数器（契约字段、证据条数、块级定位、字符覆盖率、数字守恒、引用守恒）在两个目录上
+十一行（运行状态 + 契约字段、证据条数、块级定位、字符覆盖率、可读字符数、
+数字守恒、引用保留、引用新增、带依据引用、不确定项）在两个目录上
 用同一段代码重算，结果写进 `ab_report.md`。**它只比数量与守恒，不比文风**；
 报告末尾会主动列出「这份报告不能证明什么」，别把「—」读成「没丢」。
 
