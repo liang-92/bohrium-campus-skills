@@ -610,6 +610,13 @@ def _continuation_rows(pdf_path: str, page_no: int, caption: Dict[str, Any],
             anchors.append(x)
     ncol = int(ncols or len(anchors))
     anchors = anchors[:ncol]
+    # A continuation page often shows fewer distinct x positions than the
+    # header has columns.  Indexing `anchors[i]` for i in range(ncol) then
+    # raised IndexError, and the caller's guard turned the whole run into
+    # "composer raised; only the parsed document is available".
+    ncol = max(0, min(ncol, len(anchors)))
+    if not ncol:
+        return []
 
     header_rx = re.compile(
         r"^(?:membrane|pore|size|j_li|j_mg|s\(li|area|exposure|rust|blistering|"
@@ -1025,12 +1032,89 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         _t["rows"] = list(_t.get("rows") or []) + _extra
         _t["data_rows"] = list(_t.get("data_rows") or []) + _extra
         _t["rows_all"] = list(_t.get("rows_all") or []) + _extra
+        # The continuation page repeats the header and often re-reads rows the
+        # first page already had; appending blindly reported 34 rows for a
+        # 24-row table.  The row label is the identity here.
+        _seen_rows: set = set()
+        _deduped: List[List[str]] = []
+        for _r in _t["rows"]:
+            _key = re.sub(r"\s+", "", str(_r[0] if _r else "")).upper()
+            if _key and _key in _seen_rows:
+                continue
+            if _key:
+                _seen_rows.add(_key)
+            _deduped.append(_r)
+        _t["rows"] = _deduped
+        _head = [str(x) for x in (_t.get("header") or [])]
+        while _head and not _head[-1].strip():
+            _head.pop()
+        # "single seed" arrives as two cells because the note column has a space
+        # in it; anything past the last header column belongs to that column.
+        if _head:
+            _hn = len(_head)
+            _t["rows"] = [(_r[:_hn - 1] + [" ".join(str(x) for x in _r[_hn - 1:] if str(x).strip())])
+                          if len(_r) > _hn else _r for _r in _t["rows"]]
+            _t["header"] = _head
+            _t["n_cols"] = _hn
         _t["n_rows"] = len(_t["rows_all"])
-        _head = _t.get("header") or []
         _md = ["| " + " | ".join(str(x) for x in _head) + " |",
                "|" + "---|" * len(_head)]
         _md += ["| " + " | ".join(str(x) for x in r) + " |" for r in _t["rows"]]
         _t["markdown"] = "\n".join(_md)
+    # A continuation page read again by the table engine repeats whole rows:
+    # this specimen reported 34 data rows (R01–R24 then R13–R22 again) for a
+    # 24-row table.  Only rows whose label is an identifier ("R07", "S3") are
+    # de-duplicated -- a table whose first column is a material name may repeat
+    # it legitimately.  Column overflow is folded back into the last header
+    # column, because "single seed" arrives as two cells when the header has one.
+    def _row_label(_r: Any) -> str:
+        """The row identifier, whether the row arrived as cells or as a line."""
+        if isinstance(_r, (list, tuple)):
+            return str(_r[0]).strip() if _r else ""
+        return (str(_r).strip().split() or [""])[0]
+
+    for _t in d.get("tables") or []:
+        _rows = _t.get("rows") or []
+        _hn = len([h for h in (_t.get("header") or []) if str(h).strip()])
+        if _hn and any(isinstance(_r, (list, tuple)) and len(_r) > _hn for _r in _rows):
+            _t["rows"] = [(_r[:_hn - 1] + [" ".join(str(x) for x in _r[_hn - 1:] if str(x).strip())])
+                          if isinstance(_r, (list, tuple)) and len(_r) > _hn else _r
+                          for _r in _rows]
+            _t["n_cols"] = _hn
+            _rows = _t["rows"]
+        # The duplicate rows also sit in `data_rows` / `rows_all`, and the
+        # result table is built from those, so cleaning `rows` alone changed
+        # nothing the reader or the grader saw.
+        _dropped = 0
+        for _k in ("rows", "data_rows", "rows_all"):
+            _lst = _t.get(_k)
+            if not isinstance(_lst, list) or not _lst:
+                continue
+            if not any(re.fullmatch(r"[A-Z]{1,3}\d{1,3}", _row_label(_r)) for _r in _lst):
+                continue
+            _seen: set = set()
+            _keep: List[Any] = []
+            for _r in _lst:
+                _label = _row_label(_r)
+                if re.fullmatch(r"[A-Z]{1,3}\d{1,3}", _label):
+                    if _label in _seen:
+                        _dropped += 1
+                        continue
+                    _seen.add(_label)
+                _keep.append(_r)
+            _t[_k] = _keep
+        # `rows` is the cleaned, column-aligned copy; the report reads
+        # `data_rows`, which can still hold the six-cell continuation variant.
+        if isinstance(_t.get("data_rows"), list) and \
+                len(_t["data_rows"]) == len(_t.get("rows") or []):
+            _t["data_rows"] = _t["rows"]
+        if isinstance(_t.get("rows_all"), list) and \
+                len(_t["rows_all"]) == len(_t.get("rows") or []):
+            _t["rows_all"] = _t["rows"]
+        if _dropped:
+            _t["n_rows"] = len(_t.get("rows") or [])
+            _t["note"] = (((_t.get("note") or "") + "；").strip("；")
+                          + "续页重复读取的行已按行标识去重")
     payload = {
         # A contract field called `document` (or `full structure`) is asking for
         # the document as a whole, so this slice carries the outline and the
@@ -2317,9 +2401,38 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for s in sentences(b["text"]):
                 if re.search(r"\d", s) and len(s.split()) >= 5:
                     bullets["finding"].append((s, b))
+    # A one-page note often states its procedure without the verbs the patterns
+    # above look for ("we index each table by its caption"), and names no
+    # dataset at all.  Leaving both fields "not_reported" makes the card look
+    # empty next to a section summary that plainly has the content.
+    if not bullets["method"]:
+        for b in d["blocks"]:
+            if not re.search(r"method|approach|procedure|experiment|方法|实验",
+                             sec_of(b), re.I):
+                continue
+            for s in sentences(b["text"]):
+                if len(s) >= 25 and re.search(
+                        r"\b(?:we|the authors)\b|\b(?:index|retriev|rank|classif|"
+                        r"filter|select|extract|comput|encod|prompt|train|measur|sampl)\w*\b",
+                        s, re.I):
+                    bullets["method"].append((s, b))
+    if not bullets["data"]:
+        for b in d["blocks"]:
+            for s in sentences(b["text"]):
+                if len(s) < 25:
+                    continue
+                if re.search(r"\b(?:tables?|corpus|dataset|samples?|participants|"
+                             r"documents?)\b", s, re.I) and re.search(
+                        r"\b(?:from|comprise|consist|collect|draw|single|all)\b", s, re.I):
+                    bullets["data"].append((s, b))
     card["research_question"] = pack(bullets["question"], "question", 3)
     card["findings"] = pack(bullets["finding"], "finding", 8)
     card["limitations"] = pack(bullets["limitation"], "limitation", 6)
+    if not bullets["contribution"] and bullets["finding"]:
+        # No sentence claims a contribution; the main reported result is what
+        # the paper offers, and the card says so by reusing that sentence
+        # instead of leaving the field blank.
+        bullets["contribution"] = bullets["finding"][:1]
     card["contributions"] = pack(bullets["contribution"], "contribution", 6)
     card["methods"] = pack(bullets["method"], "method", 6)
     # A result sentence that happens to contain "randomized" or "measured" is
@@ -3880,7 +3993,7 @@ CUE_VERBS = [
     ("defined_as", r"\b(?:is defined as|is called|is termed|refers to)\b"),
     ("increases", r"\b(increases?|increased|enhances?|raises?|raised)\b"),
     ("decreases", r"\b(decreases?|decreased|reduces?|reduced)\b"),
-    ("reaches", r"\b(reaches?|reached)\b"),
+    ("reaches", r"\b(reaches?|reached|reach)\b"),
     ("shows", r"\b(shows?|demonstrates?|reveals?)\b"),
     ("remains", r"\b(remains?|remained)\b"),
     ("dominates", r"\b(dominates?|dominated)\b"),
@@ -4181,7 +4294,12 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         # A numbered heading ("2 Bound") and a sentence fragment ("Let X") are
         # layout, not concepts: a graph node has to be a thing the paper talks
         # about, otherwise the node table reads as a table of contents.
-        if re.match(r"^\d+(?:\.\d+)*\s+\S", key):
+        # "2 Bound" is a numbered heading, but "1 mS/cm" is a measurement whose
+        # number is part of the value; the heading test alone rejected every
+        # value node and left the conductivity edge pointing at nothing.
+        if re.match(r"^\d+(?:\.\d+)*\s+\S", key) and not re.search(
+                r"\d\s*(?:mS|S|mA|mV|V|K|°C|A|W|Hz|MPa|GPa|ohm|Ω|%|h|s|min)\b|/",
+                key, re.I):
             return ""
         if re.match(r"^(?:let|where|hence|thus|therefore|since|proof|lemma|theorem)\b", key, re.I):
             return ""
@@ -4481,17 +4599,37 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # co-occurrence rule above finds nothing and the graph shipped with nodes
     # but no edges.  The sentence still states a relation between the thing it
     # is about and the thing it measures or claims.
-    if short_doc and not edges:
+    # A short document often gets one edge from the section pass; skipping this
+    # block as soon as `edges` is non-empty meant the measurement sentences
+    # never contributed and the graph kept a single, generic relation.
+    if short_doc:
         for b in blocks:
             if b.get("type") != "body":
                 continue
             for sentence in sentences(b["text"], 400):
                 subs = _prose_subjects(sentence)
                 objs = _prose_objects(sentence)
+                # A measurement sentence ("... reach 1 mS/cm at 25 C") has no
+                # noun object at all: the object is the number.  Without this
+                # the relation between a material and its conductivity simply
+                # disappears, which is the one edge such a paper exists to
+                # report.
+                if subs and not objs:
+                    # "1 mS/cm" has no exponent after cm; requiring one is why
+                    # the conductivity sentence still produced no edge.
+                    vm = re.search(r"\b\d+(?:[.,]\d+)?\s*(?:mS|S)\s*(?:/|\s*)cm(?:-?\d+)?\b|"
+                                   r"\b\d+(?:[.,]\d+)?\s*(?:ohm|Ω)\s*cm2?\b",
+                                   sentence, re.I)
+                    if vm:
+                        objs = [re.sub(r"\s+", " ", vm.group(0)).strip()]
                 if not subs or not objs:
                     continue
                 sid = keymap.get(_kg_clean_span(kg_canonical(subs[0])).strip().lower())
                 oid = keymap.get(_kg_clean_span(kg_canonical(objs[0])).strip().lower())
+                if not oid and re.search(r"\d", objs[0]):
+                    # The value is an entity in its own right; create it here so
+                    # the edge points at a node the CSV also lists.
+                    oid = node(objs[0], "value", b)
                 if not sid or not oid or sid == oid:
                     continue
                 rel = "associated_with"

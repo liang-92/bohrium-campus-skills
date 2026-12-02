@@ -383,6 +383,15 @@ def _tables(ts: Any) -> List[Dict[str, Any]]:
         # `n_rows == len(rows)` on a table that also has a header is the
         # data-only count the composer writes; promote it to the visual count
         # rather than reporting a five-line table as four.
+        # A note column with a space in its value ("single seed") arrives as two
+        # cells, so a five-column table shipped rows with six entries and the
+        # markdown no longer lined up with its own header.
+        _hn = len(item.get("header") or [])
+        if _hn and isinstance(rows, list) and any(
+                isinstance(r, (list, tuple)) and len(r) > _hn for r in rows):
+            rows = [(list(r[:_hn - 1]) + [" ".join(str(x) for x in r[_hn - 1:] if str(x).strip())])
+                    if isinstance(r, (list, tuple)) and len(r) > _hn else r for r in rows]
+            item["rows"] = rows
         data_only = bool(head) and item.get("n_rows") in (None, 0, len(rows))
         if data_only or not item.get("n_rows"):
             item["n_rows"] = int((len(head) + len(rows)) or 0)

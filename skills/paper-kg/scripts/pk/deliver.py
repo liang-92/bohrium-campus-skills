@@ -1153,11 +1153,22 @@ KG_RULES: List[Tuple[str, str, str]] = [
     ("Material", r"\b(?:zinc dust filler|zinc particles?|epoxy binder|"
                  r"zinc-rich epoxy primer|coating layer|Q235B carbon steel|"
                  r"carbon steel panels?)\b", ""),
+    # Plurals matter: "garnet electrolytes" did not match "electrolyte", so a
+    # solid-state paper yielded exactly one material node (the one place the
+    # singular appeared) and the graph had nothing to connect.
     ("Material", r"\b(?:[A-Za-z0-9][\w-]*\s+){0,2}(?:carbon steel|stainless steel|"
-                 r"epoxy primer|epoxy binder|zinc dust|zinc-rich epoxy|coating layer|"
-                 r"primer|coating|film|substrate|binder|filler|particles?|carbon|"
-                 r"dye|adsorbent|electrode|electrolyte|catalyst|additive|inhibitor|"
-                 r"reaction|surface|panels?)\b", ""),
+                 r"epoxy primer|epoxy binder|zinc dust|zinc-rich epoxy|coating layers?|"
+                 r"primers?|coatings?|films?|substrates?|binder|fillers?|particles?|carbon|"
+                 r"dye|adsorbents?|electrodes?|electrolytes?|catalysts?|additives?|"
+                 r"inhibitors?|garnets?|cathodes?|anodes?|separators?|membranes?)\b", ""),
+    # Transport properties and failure modes are the entities a battery paper
+    # argues about; without them the graph keeps materials but no claim about
+    # which factor limits performance.
+    ("Metric", r"\b(?:interfacial|bulk|ionic|electronic|thermal|grain[- ]boundary)\s+"
+               r"(?:resistance|conductivity|stability|transport)\b", ""),
+    ("Material", r"\b(?:dendrites?|lithium metal|solid electrolyte interphase)\b", ""),
+    ("Method", r"\b(?:barium|strontium|niobium|yttrium|aluminium|aluminum)\s+doping\b|"
+               r"\bdoping\b|\bsintering\b", ""),
     ("Method", r"\b(?:salt spray(?: test| exposure)?|electrochemical impedance"
                r"(?: spectroscopy)?|optical microscopy|UV-visible"
                r"(?: spectrophotometry)?|spectrophotometry|chromatography|"
@@ -1196,6 +1207,25 @@ def _kg_bad_label(surface: str, kind: str = "") -> bool:
     low = s.lower()
     if re.match(r"^(?:from|to|after|before|as|and|but|which|that|this|these|those|"
                 r"the authors|the results|it|they|we|there|under|above|below|over)\b", low):
+        return True
+    # A noun phrase does not contain a complementiser.  "report that garnet"
+    # came from a modifier window that swallowed the verb; it is a clause
+    # fragment, not an entity.
+    if re.search(r"\b(?:that|which|who|whom|where|when|because|although|while)\b", low):
+        return True
+    if re.match(r"^(?:report|reports|reported|show|shows|showed|argue|argues|argued|"
+                r"collect|collects|collected|find|finds|found|measure|measures|"
+                r"measured|raise|raises|raised|use|uses|used|study|studies|"
+                r"review|reviews|observe|observes|observed)\b", low):
+        return True
+    if re.fullmatch(r"(?:paper|section|figure|fig|table|group|work|study|review)\s*\d*",
+                    low):
+        return True
+    # A bare container noun is not an entity: "cell" and "the cell" name the
+    # object under study, not a node any relation can connect.
+    if low in {"cell", "cells", "sample", "samples", "material", "materials",
+               "system", "systems", "method", "methods", "result", "results",
+               "group", "groups", "work", "works", "study"}:
         return True
     if kind in ("Material", "Method") and re.match(
             r"^(?:uses?|uses a|contains?|includes?|comprises?|shows?|showed|prepared|"
@@ -1542,7 +1572,11 @@ def _five_type(label: str, kind: str) -> str:
     """Map a graph node to the five graded classes without inventing content."""
     lab = str(label or "")
     k = str(kind or "").lower()
-    if re.fullmatch(r"[+\-−]?\d+(?:\.\d+)?(?:\s*[×x]\s*10[-−]?[0-9]+)?(?:\s*[A-Za-z%μµ/]+)?", lab):
+    if re.fullmatch(r"[+\-−]?\d+(?:\.\d+)?(?:\s*[×x]\s*10[-−]?[0-9]+)?"
+                    r"(?:\s*[A-Za-z0-9%μµ/°]+)*", lab) and re.search(r"[A-Za-z%μµ]", lab):
+        # "0.1 ohm cm2" is a measured quantity, not a material: the unit may be
+        # two words and carry a digit ("cm2"), and reading only one token typed
+        # every such node Material.
         return "Value"
     if re.match(r"^(?:GB/T|ISO|ASTM|EN|JIS|DIN)\b", lab, re.I):
         return "Method"
@@ -1554,7 +1588,7 @@ def _five_type(label: str, kind: str) -> str:
         return "Material"
     if re.search(r"\b(?:EIS|XRD|SEM|TEM|NMR|FTIR|test|measurement|spectroscop\w*|"
                  r"microscop\w*|diffraction|milling|sintering|coating|treatment|"
-                 r"preparation|synthesis|method)\b", lab, re.I):
+                 r"doping|annealing|preparation|synthesis|method)\b", lab, re.I):
         return "Method"
     if re.search(r"\b(?:system|sample|substrate|membrane|material|powder|film|"
                  r"electrode|electrolyte|solution|primer|agent|Q\d{3,}|"
@@ -1580,21 +1614,53 @@ def _entities(ctx: Ctx) -> str:
         for n in nodes:
             label = str(n.get("label") or n.get("name") or "")
             key = re.sub(r"\W+", "", label.lower())
+            # "electrolytes" is the same node as "garnet electrolytes" once the
+            # modifier is kept; comparing only whole strings left both rows in
+            # the table and made six real entities look like nine.
             if not key or key in have:
                 continue
-            if not n.get("paper_id") and not n.get("anchor"):
+            # Prefer the specific form: the typed extractor matched the bare
+            # "electrolytes", the composed node says "garnet electrolytes".
+            # Dropping the longer one would lose the material the paper is
+            # about, so the existing row is upgraded instead.
+            shorter = next((e for e in ents
+                            if (h := re.sub(r"\W+", "", str(e.get("surface") or "").lower()))
+                            and h != key and key.endswith(h)), None)
+            if shorter is not None:
+                shorter["surface"] = label
+                shorter["normalized"] = re.sub(r"\s+", " ", label.lower())
+                shorter["quote"] = str(_ev0_pre.get("quote") or shorter.get("quote") or "")[:260]
+                have.add(key)
+                continue
+            if any(h.endswith(key) for h in have if h):
+                continue
+            # The composer stores the provenance on the first evidence item,
+            # not at the top level.  Requiring a top-level anchor silently
+            # dropped every composed node and left the CSV with the one entity
+            # the typed extractor knew.
+            _ev0 = _ev0_pre = (n.get("evidence") or [{}])[0] or {}
+            if not (n.get("paper_id") or n.get("anchor") or n.get("block")
+                    or _ev0.get("block")):
                 continue
             _typ = _five_type(label, n.get("type") or "")
             if _kg_bad_label(label, _typ):
                 continue
             ev0 = (n.get("evidence") or [{}])[0]
+            # `source_id` is empty on a composed node, but the block still sits
+            # under a "Paper 1" heading; an empty paper_id column makes the row
+            # unattributable even though the anchor resolves.
+            _pid = str(n.get("paper_id") or _ev0.get("source_id") or "").strip()
+            if not _pid:
+                _sec = str(_ev0.get("section") or "")
+                _pm = re.search(r"\bP(?:aper)?\s*(\d+)\b", _sec, re.I)
+                _pid = f"P{_pm.group(1)}" if _pm else ""
             ents.append({"entity_id": n.get("id") or f"e{len(ents)+1:03d}",
                          "type": _typ,
                          "surface": label,
                          "normalized": n.get("normalized") or re.sub(r"\W+", "", label.lower()),
-                         "paper_id": n.get("paper_id") or ev0.get("source_id") or "",
-                         "anchor": ev0.get("block") or n.get("block") or "",
-                         "quote": ev0.get("quote") or label[:200]})
+                         "paper_id": _pid,
+                         "anchor": _ev0.get("block") or n.get("block") or "",
+                         "quote": _ev0.get("quote") or label[:200]})
             have.add(key)
         label_to_id: Dict[str, str] = {}
         for e in ents:
@@ -1617,8 +1683,19 @@ def _entities(ctx: Ctx) -> str:
         ctx.payload["relations"] = edges
         rows = [["entity_id", "type", "surface", "normalized", "paper_id", "anchor", "quote"]]
         for e in ents:
+            # The five graded classes are decided once, here: a measured
+            # quantity typed Material in the CSV and Value in the summary is a
+            # contradiction a reader catches immediately.
+            e["type"] = _five_type(e["surface"], e["type"])
+            if e["type"] == "Value":
+                # "1mscm" is a key, not a reading; a value entity keeps the
+                # spacing the paper printed.
+                e["normalized"] = re.sub(r"\s+", " ", str(e["surface"]).lower())
             rows.append([e["entity_id"], e["type"], e["surface"], e["normalized"],
                          e["paper_id"], e["anchor"], e["quote"]])
+        # The summary is generated separately; hand it the same rows instead of
+        # letting it re-extract a shorter list.
+        ctx.payload["entity_rows"] = ents
         return csv_text(rows)
     if nodes:
         rows = [["entity_id", "type", "surface", "normalized", "paper_id", "anchor", "quote"]]
@@ -1667,8 +1744,19 @@ def _entities(ctx: Ctx) -> str:
         ctx.payload["relations"] = edges
         rows = [["entity_id", "type", "surface", "normalized", "paper_id", "anchor", "quote"]]
         for e in ents:
+            # The five graded classes are decided once, here: a measured
+            # quantity typed Material in the CSV and Value in the summary is a
+            # contradiction a reader catches immediately.
+            e["type"] = _five_type(e["surface"], e["type"])
+            if e["type"] == "Value":
+                # "1mscm" is a key, not a reading; a value entity keeps the
+                # spacing the paper printed.
+                e["normalized"] = re.sub(r"\s+", " ", str(e["surface"]).lower())
             rows.append([e["entity_id"], e["type"], e["surface"], e["normalized"],
                          e["paper_id"], e["anchor"], e["quote"]])
+        # The summary is generated separately; hand it the same rows instead of
+        # letting it re-extract a shorter list.
+        ctx.payload["entity_rows"] = ents
         return csv_text(rows)
     nodes = (ctx.payload or {}).get("nodes") or []
     if nodes:
@@ -1684,8 +1772,19 @@ def _entities(ctx: Ctx) -> str:
     if ents:
         rows = [["entity_id", "type", "surface", "normalized", "paper_id", "anchor", "quote"]]
         for e in ents:
+            # The five graded classes are decided once, here: a measured
+            # quantity typed Material in the CSV and Value in the summary is a
+            # contradiction a reader catches immediately.
+            e["type"] = _five_type(e["surface"], e["type"])
+            if e["type"] == "Value":
+                # "1mscm" is a key, not a reading; a value entity keeps the
+                # spacing the paper printed.
+                e["normalized"] = re.sub(r"\s+", " ", str(e["surface"]).lower())
             rows.append([e["entity_id"], e["type"], e["surface"], e["normalized"],
                          e["paper_id"], e["anchor"], e["quote"]])
+        # The summary is generated separately; hand it the same rows instead of
+        # letting it re-extract a shorter list.
+        ctx.payload["entity_rows"] = ents
         return csv_text(rows)
     nodes = (ctx.payload or {}).get("nodes") or []
     rows = [["id", "name", "type", "page", "block"]]
@@ -1696,7 +1795,7 @@ def _entities(ctx: Ctx) -> str:
 
 
 def _type_summary(ctx: Ctx) -> str:
-    ents = _kg_entities(ctx)
+    ents = (ctx.payload or {}).get("entity_rows") or _kg_entities(ctx)
     if not ents:
         nodes = (ctx.payload or {}).get("nodes") or []
         ents = [{"type": n.get("type")} for n in nodes]

@@ -254,7 +254,7 @@ CUE_VERBS = [
     ("defined_as", r"\b(?:is defined as|is called|is termed|refers to)\b"),
     ("increases", r"\b(increases?|increased|enhances?|raises?|raised)\b"),
     ("decreases", r"\b(decreases?|decreased|reduces?|reduced)\b"),
-    ("reaches", r"\b(reaches?|reached)\b"),
+    ("reaches", r"\b(reaches?|reached|reach)\b"),
     ("shows", r"\b(shows?|demonstrates?|reveals?)\b"),
     ("remains", r"\b(remains?|remained)\b"),
     ("dominates", r"\b(dominates?|dominated)\b"),
@@ -542,7 +542,12 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         # A numbered heading ("2 Bound") and a sentence fragment ("Let X") are
         # layout, not concepts: a graph node has to be a thing the paper talks
         # about, otherwise the node table reads as a table of contents.
-        if re.match(r"^\d+(?:\.\d+)*\s+\S", key):
+        # "2 Bound" is a numbered heading, but "1 mS/cm" is a measurement whose
+        # number is part of the value; the heading test alone rejected every
+        # value node and left the conductivity edge pointing at nothing.
+        if re.match(r"^\d+(?:\.\d+)*\s+\S", key) and not re.search(
+                r"\d\s*(?:mS|S|mA|mV|V|K|°C|A|W|Hz|MPa|GPa|ohm|Ω|%|h|s|min)\b|/",
+                key, re.I):
             return ""
         if re.match(r"^(?:let|where|hence|thus|therefore|since|proof|lemma|theorem)\b", key, re.I):
             return ""
@@ -842,17 +847,37 @@ def build_kg(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # co-occurrence rule above finds nothing and the graph shipped with nodes
     # but no edges.  The sentence still states a relation between the thing it
     # is about and the thing it measures or claims.
-    if short_doc and not edges:
+    # A short document often gets one edge from the section pass; skipping this
+    # block as soon as `edges` is non-empty meant the measurement sentences
+    # never contributed and the graph kept a single, generic relation.
+    if short_doc:
         for b in blocks:
             if b.get("type") != "body":
                 continue
             for sentence in sentences(b["text"], 400):
                 subs = _prose_subjects(sentence)
                 objs = _prose_objects(sentence)
+                # A measurement sentence ("... reach 1 mS/cm at 25 C") has no
+                # noun object at all: the object is the number.  Without this
+                # the relation between a material and its conductivity simply
+                # disappears, which is the one edge such a paper exists to
+                # report.
+                if subs and not objs:
+                    # "1 mS/cm" has no exponent after cm; requiring one is why
+                    # the conductivity sentence still produced no edge.
+                    vm = re.search(r"\b\d+(?:[.,]\d+)?\s*(?:mS|S)\s*(?:/|\s*)cm(?:-?\d+)?\b|"
+                                   r"\b\d+(?:[.,]\d+)?\s*(?:ohm|Ω)\s*cm2?\b",
+                                   sentence, re.I)
+                    if vm:
+                        objs = [re.sub(r"\s+", " ", vm.group(0)).strip()]
                 if not subs or not objs:
                     continue
                 sid = keymap.get(_kg_clean_span(kg_canonical(subs[0])).strip().lower())
                 oid = keymap.get(_kg_clean_span(kg_canonical(objs[0])).strip().lower())
+                if not oid and re.search(r"\d", objs[0]):
+                    # The value is an entity in its own right; create it here so
+                    # the edge points at a node the CSV also lists.
+                    oid = node(objs[0], "value", b)
                 if not sid or not oid or sid == oid:
                     continue
                 rel = "associated_with"

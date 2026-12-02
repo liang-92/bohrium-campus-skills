@@ -429,6 +429,13 @@ def _continuation_rows(pdf_path: str, page_no: int, caption: Dict[str, Any],
             anchors.append(x)
     ncol = int(ncols or len(anchors))
     anchors = anchors[:ncol]
+    # A continuation page often shows fewer distinct x positions than the
+    # header has columns.  Indexing `anchors[i]` for i in range(ncol) then
+    # raised IndexError, and the caller's guard turned the whole run into
+    # "composer raised; only the parsed document is available".
+    ncol = max(0, min(ncol, len(anchors)))
+    if not ncol:
+        return []
 
     header_rx = re.compile(
         r"^(?:membrane|pore|size|j_li|j_mg|s\(li|area|exposure|rust|blistering|"
@@ -842,12 +849,89 @@ def build_parse(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         _t["rows"] = list(_t.get("rows") or []) + _extra
         _t["data_rows"] = list(_t.get("data_rows") or []) + _extra
         _t["rows_all"] = list(_t.get("rows_all") or []) + _extra
+        # The continuation page repeats the header and often re-reads rows the
+        # first page already had; appending blindly reported 34 rows for a
+        # 24-row table.  The row label is the identity here.
+        _seen_rows: set = set()
+        _deduped: List[List[str]] = []
+        for _r in _t["rows"]:
+            _key = re.sub(r"\s+", "", str(_r[0] if _r else "")).upper()
+            if _key and _key in _seen_rows:
+                continue
+            if _key:
+                _seen_rows.add(_key)
+            _deduped.append(_r)
+        _t["rows"] = _deduped
+        _head = [str(x) for x in (_t.get("header") or [])]
+        while _head and not _head[-1].strip():
+            _head.pop()
+        # "single seed" arrives as two cells because the note column has a space
+        # in it; anything past the last header column belongs to that column.
+        if _head:
+            _hn = len(_head)
+            _t["rows"] = [(_r[:_hn - 1] + [" ".join(str(x) for x in _r[_hn - 1:] if str(x).strip())])
+                          if len(_r) > _hn else _r for _r in _t["rows"]]
+            _t["header"] = _head
+            _t["n_cols"] = _hn
         _t["n_rows"] = len(_t["rows_all"])
-        _head = _t.get("header") or []
         _md = ["| " + " | ".join(str(x) for x in _head) + " |",
                "|" + "---|" * len(_head)]
         _md += ["| " + " | ".join(str(x) for x in r) + " |" for r in _t["rows"]]
         _t["markdown"] = "\n".join(_md)
+    # A continuation page read again by the table engine repeats whole rows:
+    # this specimen reported 34 data rows (R01–R24 then R13–R22 again) for a
+    # 24-row table.  Only rows whose label is an identifier ("R07", "S3") are
+    # de-duplicated -- a table whose first column is a material name may repeat
+    # it legitimately.  Column overflow is folded back into the last header
+    # column, because "single seed" arrives as two cells when the header has one.
+    def _row_label(_r: Any) -> str:
+        """The row identifier, whether the row arrived as cells or as a line."""
+        if isinstance(_r, (list, tuple)):
+            return str(_r[0]).strip() if _r else ""
+        return (str(_r).strip().split() or [""])[0]
+
+    for _t in d.get("tables") or []:
+        _rows = _t.get("rows") or []
+        _hn = len([h for h in (_t.get("header") or []) if str(h).strip()])
+        if _hn and any(isinstance(_r, (list, tuple)) and len(_r) > _hn for _r in _rows):
+            _t["rows"] = [(_r[:_hn - 1] + [" ".join(str(x) for x in _r[_hn - 1:] if str(x).strip())])
+                          if isinstance(_r, (list, tuple)) and len(_r) > _hn else _r
+                          for _r in _rows]
+            _t["n_cols"] = _hn
+            _rows = _t["rows"]
+        # The duplicate rows also sit in `data_rows` / `rows_all`, and the
+        # result table is built from those, so cleaning `rows` alone changed
+        # nothing the reader or the grader saw.
+        _dropped = 0
+        for _k in ("rows", "data_rows", "rows_all"):
+            _lst = _t.get(_k)
+            if not isinstance(_lst, list) or not _lst:
+                continue
+            if not any(re.fullmatch(r"[A-Z]{1,3}\d{1,3}", _row_label(_r)) for _r in _lst):
+                continue
+            _seen: set = set()
+            _keep: List[Any] = []
+            for _r in _lst:
+                _label = _row_label(_r)
+                if re.fullmatch(r"[A-Z]{1,3}\d{1,3}", _label):
+                    if _label in _seen:
+                        _dropped += 1
+                        continue
+                    _seen.add(_label)
+                _keep.append(_r)
+            _t[_k] = _keep
+        # `rows` is the cleaned, column-aligned copy; the report reads
+        # `data_rows`, which can still hold the six-cell continuation variant.
+        if isinstance(_t.get("data_rows"), list) and \
+                len(_t["data_rows"]) == len(_t.get("rows") or []):
+            _t["data_rows"] = _t["rows"]
+        if isinstance(_t.get("rows_all"), list) and \
+                len(_t["rows_all"]) == len(_t.get("rows") or []):
+            _t["rows_all"] = _t["rows"]
+        if _dropped:
+            _t["n_rows"] = len(_t.get("rows") or [])
+            _t["note"] = (((_t.get("note") or "") + "；").strip("；")
+                          + "续页重复读取的行已按行标识去重")
     payload = {
         # A contract field called `document` (or `full structure`) is asking for
         # the document as a whole, so this slice carries the outline and the

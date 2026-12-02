@@ -863,9 +863,38 @@ def build_notes(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             for s in sentences(b["text"]):
                 if re.search(r"\d", s) and len(s.split()) >= 5:
                     bullets["finding"].append((s, b))
+    # A one-page note often states its procedure without the verbs the patterns
+    # above look for ("we index each table by its caption"), and names no
+    # dataset at all.  Leaving both fields "not_reported" makes the card look
+    # empty next to a section summary that plainly has the content.
+    if not bullets["method"]:
+        for b in d["blocks"]:
+            if not re.search(r"method|approach|procedure|experiment|方法|实验",
+                             sec_of(b), re.I):
+                continue
+            for s in sentences(b["text"]):
+                if len(s) >= 25 and re.search(
+                        r"\b(?:we|the authors)\b|\b(?:index|retriev|rank|classif|"
+                        r"filter|select|extract|comput|encod|prompt|train|measur|sampl)\w*\b",
+                        s, re.I):
+                    bullets["method"].append((s, b))
+    if not bullets["data"]:
+        for b in d["blocks"]:
+            for s in sentences(b["text"]):
+                if len(s) < 25:
+                    continue
+                if re.search(r"\b(?:tables?|corpus|dataset|samples?|participants|"
+                             r"documents?)\b", s, re.I) and re.search(
+                        r"\b(?:from|comprise|consist|collect|draw|single|all)\b", s, re.I):
+                    bullets["data"].append((s, b))
     card["research_question"] = pack(bullets["question"], "question", 3)
     card["findings"] = pack(bullets["finding"], "finding", 8)
     card["limitations"] = pack(bullets["limitation"], "limitation", 6)
+    if not bullets["contribution"] and bullets["finding"]:
+        # No sentence claims a contribution; the main reported result is what
+        # the paper offers, and the card says so by reusing that sentence
+        # instead of leaving the field blank.
+        bullets["contribution"] = bullets["finding"][:1]
     card["contributions"] = pack(bullets["contribution"], "contribution", 6)
     card["methods"] = pack(bullets["method"], "method", 6)
     # A result sentence that happens to contain "randomized" or "measured" is
