@@ -382,12 +382,15 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     evidence: List[Dict[str, Any]] = []
     segments: List[Dict[str, Any]] = []
     try:
-        from paperkit.translations import lookup as _lookup
+        from paperkit.translations import lookup as _lookup, origin as _origin
     except Exception:
         try:
-            from pk.translations import lookup as _lookup
+            from pk.translations import lookup as _lookup, origin as _origin
         except Exception:
             def _lookup(_s: str) -> str:
+                return ""
+
+            def _origin(_s: str) -> str:
                 return ""
     seg_id = 0
     buf, buf_meta = "", None
@@ -403,7 +406,8 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         src = buf.strip()
         segments.append({"seg": label or f"s{seg_id:04d}", "block": buf_meta["block"], "page": buf_meta["page"],
                          "section": buf_meta["section"], "type": buf_meta["type"], "source": src,
-                         "protected": protected_tokens(buf), "translation": _lookup(src)})
+                         "protected": protected_tokens(buf), "translation": _lookup(src),
+                         "translation_origin": _origin(src)})
         add_evidence(evidence, ev(buf_meta["raw"], "segment source"))
         buf, buf_meta = "", None
         label = ""
@@ -470,6 +474,7 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         segments = []
         for s in caption_segments:
             s["translation"] = _lookup(s["source"])
+            s["translation_origin"] = _origin(s["source"])
             segments.append(s)
             if s.get("block"):
                 add_evidence(evidence, {"block": s["block"], "page": s.get("page", 1),

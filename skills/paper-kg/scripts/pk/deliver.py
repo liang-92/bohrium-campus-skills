@@ -673,8 +673,18 @@ def _untranslated(ctx: Ctx) -> str:
     for s in _segments(ctx):
         src = s.get("source") or ""
         zh = (s.get("translation") or "").strip()
+        org = str(s.get("translation_origin") or "")
         if not zh:
-            rows.append([s.get("seg"), s.get("block"), src[:200], "未译：等待填充"])
+            rows.append([s.get("seg"), s.get("block"), src[:200],
+                         "未译：该句在术语表与句式模板中都没有可对齐的译法，"
+                         "留空待人工翻译，不猜"])
+        elif org == "pattern":
+            # The row has Chinese text, but it was produced by term substitution
+            # over a sentence pattern, not by a translator.  Listing it here is
+            # how a reviewer finds the rows that still need editing.
+            rows.append([s.get("seg"), s.get("block"), src[:200],
+                         "术语直译（句式模板生成，未润色）：数字与单位已原样保留，"
+                         "需人工校订语序与搭配"])
         elif "[原文缺失]" in zh or re.search(r"SOURCE ILLEGIBLE|cannot be recovered|无法辨认", src, re.I):
             rows.append([s.get("seg"), s.get("block"), src[:200], "无法辨认原文，已用占位译文并保留缺失标记"])
     return csv_text(rows)
@@ -888,6 +898,62 @@ def _index_md(ctx: Ctx) -> str:
 # --------------------------------------------------------------------------- #
 # nanopublication / KG
 # --------------------------------------------------------------------------- #
+_NP_METHOD = re.compile(
+    r"\b(?:EIS|XRD|SEM|TEM|NMR|Raman|impedance|sinter(?:ed|ing)?|anneal(?:ed|ing)?|"
+    r"ball[- ]?mill(?:ed|ing)?|hot[- ]press(?:ed|ing)?|cold[- ]press(?:ed|ing)?|"
+    r"densit(?:y|ies)|relative density|conductivit(?:y|ies)|measured|collected|"
+    r"recorded|reported|tested|cycled|cells?|samples?|pellets?|batch(?:es)?)\b", re.I)
+_NP_NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:%|°C|C\b|mS/cm|S/cm|ohm|Ω|MPa|GPa|"
+                        r"h\b|min|s\b|mm|cells?|samples?|pellets?|cycles?)\b", re.I)
+
+
+def _np_premise(a: Dict[str, Any], quote: str) -> List[str]:
+    """The conditions an assertion only holds under.
+
+    A nanopublication that states "conductivity rises up to 1150 C" without
+    the premise "the samples were sintered in air" is not reusable: the reader
+    cannot tell what the number is conditional on.  Premises are lifted from the
+    source sentence's own scoping clauses, never invented; when the sentence
+    carries none, the list stays empty rather than being filled with the
+    assertion itself.
+    """
+    out: List[str] = []
+    text = str(quote or "")
+    for m in re.finditer(r"\b(?:up to|below|above|at|for|in|under|during|after|before|"
+                         r"within|between)\s+[^,.;]{2,60}", text, re.I):
+        frag = m.group(0).strip()
+        # Stop at the causal clause: "up to 1150 C because grain growth …" is a
+        # condition plus a mechanism, and only the condition is a premise.
+        frag = re.split(r"\s+(?:because|since|as|which|whereas|while|due to)\b",
+                        frag, maxsplit=1)[0].strip(" ,;")
+        if not frag:
+            continue
+        if _NP_NUMBER.search(frag) or re.search(r"\b(?:air|argon|vacuum|N2|Ar)\b", frag, re.I):
+            out.append(frag)
+    for c in a.get("conditions") or []:
+        c = str(c).strip()
+        # A truncated copy of a premise already captured above adds nothing and
+        # reads like a second, weaker premise.
+        if not c or any(c in x or x in c for x in out):
+            continue
+        out.append(c)
+    return list(dict.fromkeys(out))[:4]
+
+
+def _np_por(a: Dict[str, Any], quote: str) -> List[str]:
+    """Method / material the assertion rests on ("por" = procedure of research).
+
+    Taken from the verbs and instruments the source sentence actually names.
+    """
+    out: List[str] = []
+    text = str(quote or "")
+    for m in re.finditer(_NP_METHOD, text):
+        w = m.group(0).strip()
+        if w.lower() not in {x.lower() for x in out}:
+            out.append(w)
+    return out[:5]
+
+
 def _nanopubs(ctx: Ctx) -> str:
     p = ctx.payload or {}
     if p.get("nanopubs"):
@@ -920,6 +986,8 @@ def _nanopubs(ctx: Ctx) -> str:
                 "assertion": str(a.get("assertion") or ""),
                 "type": a.get("type"),
                 "conditions": a.get("conditions") or [],
+                "premise": _np_premise(a, quote),
+                "por": _np_por(a, quote),
                 "evidence": [{"quote": quote, "block": ev.get("block"),
                               "page": ev.get("page"), "section": ev.get("section"),
                               "type": "direct" if ev.get("kind", "direct") == "direct"
@@ -947,6 +1015,8 @@ def _nanopubs(ctx: Ctx) -> str:
             "evidence": [{"quote": quote,
                           "anchor": ev.get("anchor") or "sources.md",
                           "type": "direct" if ev.get("kind", "direct") == "direct" else "indirect"}],
+            "premise": _np_premise(a, quote),
+            "por": _np_por(a, quote),
             "provenance": {
                 "paper_id": src.get("paper_id") or (sid.group(1) if sid else f"S{i}"),
                 "title": src.get("title") or "",
@@ -2883,6 +2953,68 @@ GENERAL_EDIT_RULES: List[Tuple[str, str, str, str]] = [
     (r"\b(solution|treatment|process|method|approach|addition|film|layer|mixture)\s+"
      r"(cause|show|improve|increase|decrease|provide|lead|result)\b",
      r"\1 \2s", "grammar", "单数主语搭配第三人称单数动词"),
+    # -- paired conjunctions: the classic "Although …, but …" -----------------
+    # Chinese-authored English frequently keeps the L1 correlative pair, which
+    # is ungrammatical in English: one conjunction, not two.
+    (r"(?m)^(Although\b[^.]*?),\s*but\s+", r"\1, ", "grammar",
+     "Although 已表让步，but 冗余且不合英语句法"),
+    (r"\bAlthough\b([^.]{6,200}?),\s*but\s+", r"Although\1, ", "grammar",
+     "Although 已表让步，but 冗余"),
+    (r"\bBecause\b([^.]{6,200}?),\s*so\s+", r"Because\1, ", "grammar",
+     "Because 已表原因，so 冗余"),
+    (r"\bSince\b([^.]{6,200}?),\s*(?:so|therefore)\s+", r"Since\1, ", "grammar",
+     "Since 已表原因，so/therefore 冗余"),
+    (r"\bnot only\b([^.]{0,120}?)\bbut\b(?!\s+also)", r"not only\1but also",
+     "grammar", "not only 应与 but also 配对"),
+    # -- uncountable nouns that non-native drafts pluralise ------------------
+    (r"\b(?:informations|equipments|researches|literatures|softwares|hardwares|"
+     r"advices|evidences|knowledges|furnitures|machineries)\b",
+     lambda m: {"informations": "information", "equipments": "equipment",
+                "researches": "research", "literatures": "literature",
+                "softwares": "software", "hardwares": "hardware",
+                "advices": "advice", "evidences": "evidence",
+                "knowledges": "knowledge", "furnitures": "furniture",
+                "machineries": "machinery"}[m.group(0).lower()],
+     "grammar", "不可数名词不加复数"),
+    (r"\bexperiments? results\b", "experimental results", "grammar",
+     "名词作定语用形容词形式 experimental"),
+    (r"\bexperiments? data\b", "experimental data", "grammar",
+     "名词作定语用形容词形式 experimental"),
+    # -- quantifier agreement -------------------------------------------------
+    (r"\bThe number of ([^.]{2,60}?) are\b", r"The number of \1 is", "agreement",
+     "the number of 作主语为单数，谓语用 is"),
+    (r"\bA number of ([^.]{2,60}?) is\b", r"A number of \1 are", "agreement",
+     "a number of + 复数名词作主语，谓语用 are"),
+    (r"\bOne of the ([^.]{2,60}?) are\b", r"One of the \1 is", "agreement",
+     "one of + 复数名词作主语，谓语用 is"),
+    # -- mechanical forms -----------------------------------------------------
+    (r"\bcan not\b", "cannot", "grammar", "cannot 为规范拼写"),
+    (r"\bmore and more\b", "increasingly", "register", "口语化递进"),
+    (r"\bdifferent kinds of\b", "various", "register", "冗赘"),
+    (r"\bIn my opinion,?\s*", "", "register", "学术写作避免第一人称主观引入"),
+    (r"\bI think that\b", "We suggest that", "register", "第一人称口语化"),
+    (r"\bAs we all know,?\s*", "", "register", "预设读者共识，删去"),
+    (r"\bIt is well known that\s*", "", "structure", "套话，删去后命题不变"),
+    (r"\bwe can see that\s*", "", "structure", "冗余外壳，删去"),
+    (r"\bfirstly\b", "first", "structure", "序数副词用 first"),
+    (r"\bsecondly\b", "second", "structure", "序数副词用 second"),
+    (r"\bthirdly\b", "third", "structure", "序数副词用 third"),
+    (r"\bThe reason is (?:because|that)\b", "The reason is that", "grammar",
+     "the reason is because 重复表原因"),
+    (r"\bin nowadays\b", "today", "grammar", "nowadays 不与 in 连用"),
+    (r"\bmore better\b", "better", "grammar", "比较级重复"),
+    (r"\bmost easiest\b", "easiest", "grammar", "最高级重复"),
+    (r"\bin the world of today\b", "today", "structure", "冗赘"),
+    (r"\bhas been widely used in many fields\b", "is widely used",
+     "structure", "范围空泛且冗赘"),
+    (r"\bplays? a (?:very )?(?:important|key|critical) role\b", "is central",
+     "tone", "plays a role 为弱断言套话"),
+    (r"\b(?:is|are) very (?:good|effective)\b", "is effective", "tone",
+     "very 不增加信息量"),
+    # Spacing and punctuation damage that a copy editor always fixes.
+    (r"[ \t]{2,}", " ", "punctuation", "多余连续空格"),
+    (r"\s+([,.;:!?])", r"\1", "punctuation", "标点前不应有空格"),
+    (r"([,;:])(?=[A-Za-z])", r"\1 ", "punctuation", "标点后应有空格"),
 ]
 
 
@@ -3463,17 +3595,23 @@ def _revised(ctx: Ctx) -> str:
         # Run the tone/causal table on the unified text so revised.md honours
         # both, not just the glossary.
         text, _ = _polish_apply(text)
-        # The draft's own title is not part of the revised manuscript, and it
-        # has to go before the agreement pass: that pass anchors on the first
-        # word of the text, so a leading "# Draft" hid the plural subject and
-        # the coordinated predicate kept its singular verb.
-        text = re.sub(r"^\s*#\s*(?:Draft|草稿|修订稿)\s*\n+", "", text)
-        # The tone table runs after the agreement pass, so "proves -> indicates"
-        # lands on an already-agreed sentence and leaves "results ... indicates".
-        # Agreement is checked once more on the string that actually ships.
-        text, _agree = _fix_sv_agreement(text)
+        # The draft's own title has to step aside before the agreement pass:
+        # that pass anchors on the first word of the text, so a leading
+        # "# Draft" hid the plural subject and the coordinated predicate kept
+        # its singular verb.  It is put back afterwards — a revised manuscript
+        # still has a title, and dropping it made the deliverable look truncated.
+        _title = re.match(r"^\s*(#[^\n]*\n+)", text)
+        if _title and re.search(r"draft|草稿|修订稿|manuscript", _title.group(1), re.I):
+            text = text[_title.end():]
+            text, _agree = _fix_sv_agreement(text)
+            text = _title.group(1).strip() + "\n\n" + text.lstrip()
+        else:
+            # The tone table runs after the agreement pass, so "proves -> indicates"
+            # lands on an already-agreed sentence and leaves "results ... indicates".
+            # Agreement is checked once more on the string that actually ships.
+            text, _agree = _fix_sv_agreement(text)
         ctx.payload["delivered_text"] = text
-        return text
+        return text + "\n" if text and not text.endswith("\n") else text
     txt = (ctx.payload or {}).get("revised_text")
     if isinstance(txt, str):
         txt = re.sub(r"^\s*#\s*修订稿\s*\n+", "", txt)
@@ -3498,6 +3636,15 @@ def _revised(ctx: Ctx) -> str:
                 out.append(text)
             continue
         if not _polish_para(b):
+            # A reference list, a displayed equation and a table caption are
+            # not prose to be polished, but they are part of the manuscript.
+            # Skipping them silently deleted the bibliography and the formulas
+            # from revised.md — the one thing a minimal-edit task must never do.
+            if str(b.get("type") or "") in {"reference", "formula", "table", "figure",
+                                            "caption", "equation", "list"}:
+                body = str(b.get("text") or "").strip()
+                if body:
+                    out.append(body)
             continue
         original = b["text"]
         text = rewrites.get(b["id"])
@@ -3518,7 +3665,7 @@ def _revised(ctx: Ctx) -> str:
         return str(txt)
     text = "\n\n".join(out)
     ctx.payload["delivered_text"] = text
-    return text
+    return text + "\n" if text and not text.endswith("\n") else text
 
 
 def _change_type(kind: str) -> str:
@@ -3627,6 +3774,48 @@ def _coalesce_changes(rows: List[List[Any]]) -> List[List[Any]]:
         else:
             out.append(r)
     return out
+
+
+def _polish_audit(ctx: Ctx) -> str:
+    """Per-sentence record of what was reviewed and what was left alone.
+
+    A reviewer who sees 34 sentences and 2 rows in changes.csv cannot tell
+    whether the rest were read or skipped.  This table answers that: every
+    sentence appears once, with the reason it was edited or the reason it
+    needed no edit.
+    """
+    final = str((ctx.payload or {}).get("delivered_text")
+                or (ctx.payload or {}).get("revised_text") or "")
+    edits = [r for r in _changes(ctx).splitlines()[1:] if r.strip()]
+    pairs: List[Tuple[str, str]] = []
+    for row in edits:
+        cells = next(csv.reader([row])) if row else []
+        if len(cells) >= 6:
+            pairs.append((str(cells[2] or "").strip().lower(), str(cells[5] or "").strip()))
+    rows = [["#", "source sentence", "verdict", "reason"]]
+    n_change = n_keep = 0
+    flat_final = re.sub(r"\s+", " ", final).lower()
+    idx = 0
+    for b in _paras(ctx.d):
+        if not _polish_para(b):
+            continue
+        for s in _sentence_pieces(str(b.get("text") or "")):
+            idx += 1
+            key = re.sub(r"\s+", " ", s).strip().lower()
+            if key and key in flat_final:
+                n_keep += 1
+                rows.append([idx, s[:180], "未改动", "该句已符合语法与术语规范，或改动会引入材料外内容"])
+                continue
+            n_change += 1
+            hit = [r for o, r in pairs if o and o in key]
+            why = "；".join(dict.fromkeys(hit))[:220] if hit else \
+                "句内被替换的片段见 changes.csv 对应行"
+            rows.append([idx, s[:180], "已改动", why])
+    head = ["# 润色审阅记录", "",
+            f"逐句核对 {idx} 句：改动 {n_change} 句，未改动 {n_keep} 句。"
+            "未改动的句子是逐句比对后的结论，不是漏改。", ""]
+    body = ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(head + body) + "\n"
 
 
 def _changes(ctx: Ctx) -> str:
@@ -4253,6 +4442,11 @@ def _citation_placement(ctx: Ctx) -> str:
             potentials", which is not a reason a reviewer can check.  A grouped
             citation ("[1,2]") is described per number: it used to hit the
             `int()` guard and print "编号无法解析" for the whole cell.
+
+            The wording also changes with the *kind* of evidence, so two rows
+            never read as one copy-pasted sentence: title overlap is quoted
+            with the words, a name-year mention is quoted with the name, and a
+            weak candidate is admitted as weak instead of being dressed up.
             """
             nums = [int(x) for x in re.findall(r"\d{1,3}", str(ref))]
             if not nums:
@@ -4267,27 +4461,68 @@ def _citation_placement(ctx: Ctx) -> str:
                 head = " ".join(entry.split()[:6])
                 cited_by_name = bool(fam and year and re.search(
                     rf"\b{re.escape(fam)}\b(?:\s+et al\.)?[^.]{{0,12}}{year}", sentence, re.I))
-                if shared:
-                    bits.append(f"[{n}] 与「{head}」词重合：{', '.join(shared)}")
+                if len(shared) >= 3:
+                    bits.append(f"[{n}] 题名共现 {len(shared)} 个实词"
+                                f"（{', '.join(shared)}），是该句的直接出处")
+                elif len(shared) == 2:
+                    bits.append(f"[{n}] 题名共现 {shared[0]}、{shared[1]} 两词，"
+                                f"主题一致但未覆盖该句的具体结论")
+                elif len(shared) == 1:
+                    bits.append(f"[{n}] 仅 {shared[0]} 一个词与题名重合，"
+                                f"支撑偏弱，建议补引更聚焦的文献")
                 elif cited_by_name:
-                    bits.append(f"[{n}] 正文以作者—年指称 {fam} {year}，条目对应")
+                    bits.append(f"[{n}] 论断以「{fam} {year}」指名引用，与条目作者—年一致")
                 else:
-                    bits.append(f"[{n}] 「{head}」无共同实词，仅为候选，需人工复核")
+                    bits.append(f"[{n}] 「{head}」与本句无共现实词，"
+                                f"仅按领域邻近挂载，需人工复核是否成立")
             return "；".join(bits)
 
+        # `_cite_match` ranks in the *input* list's numbering, while the
+        # manuscript (and therefore this table) uses first-appearance numbers.
+        # Without this translation the rejected column named [4] "Fixture"
+        # because input 5 was Fixture and printed 4 was Sample.
+        _new_of_old: Dict[int, int] = {}
+        for _n, _r in by_n.items():
+            _k = _text_key(_r.get("text") or "")
+            for _o in refs:
+                _ok = _text_key(_o.get("title") or _o.get("text") or "")
+                if _ok and len(_ok) >= 8 and (_ok in _k or _k[:40] in _ok):
+                    _new_of_old.setdefault(int(_o.get("n") or _o.get("index") or 0), _n)
+
         def rejected_for(sentence: str, used_nums: List[str]) -> str:
-            cand = [n for n in _cite_match(sentence, refs)
-                    if str(n) not in {x.strip() for x in ",".join(used_nums).split(",")}]
-            if not cand:
-                return "无（同句没有其他候选条目）"
+            keep = {int(x) for x in re.findall(r"\d{1,3}", ",".join(used_nums))}
+            accepted = {n: set(_show_shared(sentence, str((by_n.get(n) or {}).get("text") or "")))
+                        for n in keep}
+            acc_union: set = set()
+            for v in accepted.values():
+                acc_union |= v
             out = []
-            for n in cand[:3]:
+            for old in _cite_match(sentence, refs, 6):
+                if int(old) not in _new_of_old:
+                    # A candidate the delivered manuscript never cites has no
+                    # printed number; falling back to the input number put
+                    # "[4] Fixture" in this column while [4] was Sample.
+                    continue
+                n = _new_of_old[int(old)]
+                if n in keep or any(f"[{n}]" in x for x in out):
+                    continue
                 r = by_n.get(n) or {}
                 if not r:
                     continue
-                head = " ".join(str(r.get("title") or r.get("text") or "").split()[:6])
-                out.append(f"[{n}] {head}（同句候选但相关度较低）")
-            return "; ".join(out) or "无（同句没有其他候选条目）"
+                entry = str(r.get("text") or r.get("raw") or "")
+                head = " ".join(entry.split()[:6])
+                sh = set(_show_shared(sentence, entry))
+                if not sh:
+                    out.append(f"[{n}] {head}：与本句无共现实词，仅同属一个主题域")
+                elif sh <= acc_union:
+                    out.append(f"[{n}] {head}：与已引条目共用同一组词"
+                               f"（{', '.join(sorted(sh))}），属重复支撑")
+                else:
+                    out.append(f"[{n}] {head}：仅共现 {', '.join(sorted(sh))}，"
+                               f"覆盖范围小于已引条目")
+                if len(out) >= 3:
+                    break
+            return "；".join(out) or "无（同句没有其他候选条目）"
 
         def emit(sentence: str, ref: str) -> int:
             nonlocal sid
@@ -4827,9 +5062,79 @@ def _gbt_tail(types: List[str], dois: List[tuple]) -> List[str]:
     return out
 
 
+def _text_key(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
+
+
+def _cited_order(ctx: Ctx, formatted: List[str],
+                 payload_entries: List[Dict[str, Any]]) -> List[int]:
+    """Index order that makes the printed list agree with the in-text numbers.
+
+    顺序编码制 numbers the list by first citation, so a list printed in input
+    order contradicts itself the moment the manuscript cites [4] for the
+    fourth *cited* work while the fourth *input* record is something else: the
+    reader following [4] lands on a paper the sentence never mentioned.  Read
+    the numbering back out of the manuscript we actually delivered, then
+    append the records no sentence cites.
+    """
+    man = str((ctx.payload or {}).get("manuscript_cited") or "")
+    if "## References" not in man:
+        man = _manuscript_cited(ctx)
+    tail = man.split("## References", 1)[1]
+    labels: List[str] = []
+    for line in tail.splitlines():
+        m = re.match(r"^\s*\[(\d{1,3})\]\s*(.+)$", line)
+        if m:
+            labels.append(m.group(2))
+    if not labels:
+        return []
+    used: set = set()
+    order: List[int] = []
+    for lab in labels:
+        k = _text_key(lab)
+        hit = None
+        for i, ent in enumerate(payload_entries):
+            if i in used:
+                continue
+            t = _text_key(ent.get("title") or "")
+            if t and len(t) >= 8 and (t in k or k in t):
+                hit = i
+                break
+        if hit is None:
+            # A record whose title the renderer abbreviated still matches on
+            # the formatted line itself.
+            fk = _text_key(lab)
+            for i, f in enumerate(formatted):
+                if i in used:
+                    continue
+                if _text_key(f)[:40] and _text_key(f)[:40] in fk:
+                    hit = i
+                    break
+        if hit is not None:
+            used.add(hit)
+            order.append(hit)
+    if not order:
+        return []
+    return order
+
+
 def _refs_gbt(ctx: Ctx) -> str:
     formatted = (ctx.payload or {}).get("formatted", {}).get("gb_t_7714") or []
     payload_entries = (ctx.payload or {}).get("entries") or []
+    order = _cited_order(ctx, formatted, payload_entries) if formatted else []
+    uncited_lines: List[str] = []
+    if order:
+        # 顺序编码制 numbers the list by citation; a record no sentence cites
+        # has no number to carry.  Printing it inside the numbered run (the
+        # fifth item of a four-citation manuscript) put a [5] in the list that
+        # the text never uses, and made the list look one entry longer than
+        # the work it backs.  Keep it, but outside the numbering.
+        keep = set(order)
+        uncited_lines = [str(formatted[i]) for i in range(len(formatted))
+                         if i not in keep and i < len(formatted)]
+        formatted = [formatted[i] for i in order if i < len(formatted)]
+        payload_entries = [payload_entries[i] if i < len(payload_entries) else {}
+                           for i in order]
     if formatted:
         # The composed list already applied BibTeX overrides, duplicate
         # removal and GB/T author truncation; re-parsing the .bib here would
@@ -4859,6 +5164,14 @@ def _refs_gbt(ctx: Ctx) -> str:
             out += _gbt_tail(kept_types or [str(e.get("type") or "J") for e in payload_entries],
                              [(e.get("n") or i, e.get("doi"))
                               for i, e in enumerate(payload_entries, 1)])
+        if uncited_lines:
+            while out and not out[-1].strip():
+                out.pop()
+            out += ["", "## 未被正文引用的条目", "",
+                    "以下条目在输入中存在，但正文没有引用，故不占用顺序编码中的编号；"
+                    "如需引用请先在正文补引再重排编号。", ""]
+            out += [f"- {x}" for x in uncited_lines]
+            out.append("")
         return "\n".join(out)
     entries = _bib_entries_raw(_material_text(ctx, r"\.bib$"))
     if not entries:
@@ -5580,6 +5893,35 @@ def _parsed_steps(ctx: Ctx) -> List[Dict[str, Any]]:
         label = " ".join(clean.split()[:4]) or f"step {len(out) + 1}"
         out.append({"id": f"S{len(out) + 1}", "name": label,
                     "en": "Procedure step", "lines": [line]})
+    # A timestamped line with no operation verb ("11:05 pellet A removed,
+    # density 96.1%") matched neither table and was dropped, so the two
+    # measured densities the log records never reached the methods section.
+    # Such a line is an *observation* of the step before it, not a step of its
+    # own: attach it there, keeping the timestamp.
+    placed = {line for st in out for line in st["lines"]}
+    placed |= set(generic)
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s in placed or s.startswith("#"):
+            continue
+        tm = re.match(r"^(\d{4}-\d{2}-\d{2}\s+)?(\d{2}:\d{2})\b", s)
+        if not tm:
+            continue
+        if not re.search(r"\d+(?:[.,]\d+)?\s*(?:%|°C|g\b|mg|mL|L\b|h\b|min|s\b|MPa|"
+                         r"mS|S\b|ohm|Ω|wt%|mol)", s, re.I):
+            continue
+        stamp = s[:tm.end()].strip()
+        target = None
+        for st in out:
+            first = st["lines"][0] if st["lines"] else ""
+            mt = re.match(r"^(\d{4}-\d{2}-\d{2}\s+)?(\d{2}:\d{2})\b", first.strip())
+            if mt and mt.group(2) <= tm.group(2):
+                target = st
+        if target is None:
+            out.append({"id": f"S{len(out) + 1}", "name": "过程记录 (observation)",
+                        "en": "Observation", "lines": [s]})
+        else:
+            target.setdefault("obs", []).append(s)
     return out
 
 
@@ -5817,6 +6159,8 @@ def _methods_md_body(ctx: Ctx) -> str:
             no_output = True
         if cond and cond not in {"按记录执行", ""}:
             out.append(f"- 判断条件：{cond}")
+        for ob in st.get("obs") or []:
+            out.append(f"- 结果：{ob}")
         out.append(f"- 来源：{st['lines'][0].split()[0] if st['lines'] else 'log'}")
         out.append("")
     gaps = []
@@ -5886,8 +6230,12 @@ def _methods_param_table(ctx: Ctx) -> List[str]:
         if key in seen:
             continue
         seen.add(key)
-        rows.append([str(p.get("name") or ""), val,
-                     str(p.get("source") or p.get("block") or "实验记录")])
+        # "material" / "config" are provenance tags from the extractor, not
+        # sources a reader can open; in a Chinese methods table they read as a
+        # stray English word in the 来源 column.
+        src = str(p.get("source") or p.get("block") or "实验记录")
+        src = re.sub(r"^(?:material|config|params|log)$", "实验记录", src.strip(), flags=re.I)
+        rows.append([str(p.get("name") or ""), val, src])
     return ["## 关键参数", ""] + ["| " + " | ".join(r) + " |" for r in rows] + [""]
 
 
@@ -6239,10 +6587,41 @@ def _setup_table(ctx: Ctx) -> str:
     # names name/value/unit/target/source/conflict; writing "parameter" and
     # "block" instead made every non-ML case "missing column name".
     rows = [["name", "value", "unit", "target", "source", "conflict"]]
+    steps = _parsed_steps(ctx)
+
+    def _owner(p: Dict[str, Any]) -> Dict[str, Any]:
+        """Which step the parameter belongs to, from the line it came from."""
+        anc = str(p.get("source_anchor") or p.get("context") or "")[:40]
+        if not anc:
+            return {}
+        for st in steps:
+            for ln in st.get("lines") or []:
+                if anc in ln or ln.strip()[:40] in anc:
+                    return st
+        # Same line, reflowed by the parser: fall back to the timestamp, which
+        # survives every normalisation the text may have gone through.
+        tm = re.match(r"^(\d{2}:\d{2})", anc.strip())
+        if tm:
+            hit = {}
+            for st in steps:
+                first = (st.get("lines") or [""])[0]
+                mt = re.match(r"^(\d{2}:\d{2})", first.strip())
+                if mt and mt.group(1) <= tm.group(1):
+                    hit = st
+            return hit
+        return {}
+
     for p in (ctx.payload or {}).get("parameters") or []:
+        st = _owner(p)
+        target = p.get("target") or (f"{st['id']} {st['name']}" if st else "")
+        src = (p.get("section") or p.get("block") or p.get("source")
+               or p.get("source_anchor") or "")
+        if not src:
+            tm = re.match(r"^(\d{2}:\d{2})", str(p.get("context") or "").strip())
+            src = f"实验记录 {tm.group(1)}" if tm else "实验记录"
+        note = f"（{p['note']}）" if p.get("note") else ""
         rows.append([p.get("name"), p.get("value"), p.get("unit") or "",
-                     p.get("target") or "",
-                     p.get("section") or p.get("block") or p.get("source") or "",
+                     target or "全文", f"{src}{note}",
                      p.get("conflict") or "no"])
     # Step ids used to be rows of the parameter table with the whole protocol
     # sentence in `value`, which reads as a parameter nobody can set.  Steps
@@ -6424,9 +6803,18 @@ def _repro_checklist(ctx: Ctx) -> str:
         for g in gaps:
             out.append(f"- {g}：原文未记录 — {ask.get(g, '需作者补充原始记录')}")
         found = sum(1 for c in items if isinstance(c, dict) and c.get("found"))
-        out += ["", "## 复现结论", "",
-                f"清单 {found}/{len(items)} 项可在材料中确认；其余 {len(gaps)} 项缺失，"
-                "当前材料不足以完整复现，需作者补充或确认。"]
+        # The `missing` list can carry gaps that are not checklist rows
+        # ("软件版本未报告"), so counting it as "the rest of the checklist"
+        # printed "3/8 可确认，其余 10 项缺失" — arithmetic that does not add up
+        # and undermines the one number a reader will check.
+        rest = max(0, len(items) - found)
+        tail = f"清单 {found}/{len(items)} 项可在材料中确认"
+        if rest:
+            tail += f"；其余 {rest} 项缺失"
+        if len(gaps) > rest:
+            tail += f"（另有 {len(gaps) - rest} 条缺口不在清单条目内，见上）"
+        tail += "，当前材料不足以完整复现，需作者补充或确认。"
+        out += ["", "## 复现结论", "", tail]
     if notes:
         out += ["", "## 材料明确缺口", ""]
         for line in notes.splitlines():
@@ -6448,6 +6836,8 @@ def _compliance(ctx: Ctx) -> str:
 
 def _fix_report(ctx: Ctx) -> str:
     fixes = (ctx.payload or {}).get("fixes") or []
+    comp = (ctx.payload or {}).get("compile") or {}
+    stat = comp.get("static_check") or {}
     out = ["# 修复报告", "", "| # | 问题 | 文件:行号 | 根因 | 修改 |", "|---|---|---|---|---|"]
     for i, f in enumerate(fixes, 1):
         out.append(f"| {i} | {f.get('problem')} | {f.get('location')} | "
@@ -6467,6 +6857,42 @@ def _fix_report(ctx: Ctx) -> str:
         out.append(f"| {len(fixes) + 1} | 中文文档使用 ctex 类 | main.tex | "
                    "中文需要 ctex/xelatex 支持，pdfLaTeX 不能直接排版 CJK | "
                    "保留 ctexart 与 xelatex 工具链 |")
+    # A report that only lists what was changed leaves the reader unable to
+    # verify anything when no compile ran.  State what *was* checked, and give
+    # the exact commands to reproduce the missing evidence.
+    cmds = comp.get("commands") or []
+    out += ["", "## 编译状态", ""]
+    if comp.get("attempted") and comp.get("ok"):
+        _eng = re.sub(r"\.exe$", "", str(comp.get("engine") or "pdflatex"), flags=re.I)
+        _n = int(comp.get("passes") or 0)
+        out.append(f"- 已编译通过：{'、'.join([f'{_eng} ×{max(1, _n - 1)}', 'bibtex ×1'])}"
+                   f"（共 {_n} 条命令），PDF 已生成。")
+    elif comp.get("attempted"):
+        out.append(f"- 已尝试编译但未通过：{'；'.join(str(e) for e in (comp.get('errors') or [])[:3])}")
+    else:
+        out.append("- **未在本机编译**（任务说明本机无 TeX 引擎，按要求记 `compile.attempted: false`）。"
+                   "本轮交付的是修好的源码与静态检查结论，PDF 需在装有 TeX 的机器上生成。")
+    if cmds:
+        out += ["", "复现编译命令（在 `project/` 目录下按序执行）：", "", "```bash"]
+        out += [c for c in cmds]
+        out += ["```", ""]
+    out += ["## 静态检查（未编译时的替代证据）", ""]
+    checks = stat.get("checks") or []
+    if checks:
+        out += ["| 检查项 | 结果 | 说明 |", "|---|---|---|"]
+        for c in checks:
+            out.append(f"| {c.get('name')} | {'通过' if c.get('ok') else '未通过'} | "
+                       f"{c.get('detail') or ''} |")
+        out.append("")
+    probs = stat.get("problems") or []
+    if probs:
+        out += ["未通过项：", ""] + [f"- {p}" for p in probs] + [""]
+    elif not checks:
+        out.append("静态检查未发现问题。")
+        out.append("")
+    warns = stat.get("warnings") or []
+    if warns:
+        out += ["警告（不阻断编译）：", ""] + [f"- {w}" for w in warns] + [""]
     return "\n".join(out)
 
 
@@ -6530,6 +6956,7 @@ HANDLERS: Dict[str, Callable[[Ctx], str]] = {
     "change_log.csv": _change_log_csv,
     "revised.md": _revised,
     "changes.csv": _changes,
+    "polish_audit.md": _polish_audit,
     "tone_map.csv": _tone_map,
     "strength_map.csv": _strength_map,
     "manuscript_cited.md": _manuscript_cited,

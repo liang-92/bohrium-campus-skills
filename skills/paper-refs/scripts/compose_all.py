@@ -670,7 +670,15 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # A GB/T deliverable should not print the same record twice.  Audit cases
     # that ask only for duplicate detection keep both rows so the issue count
     # and the numbering audit stay meaningful.
-    audit_numbers = bool(re.search(r"重复|duplicate|编号|numbering", task or "", re.I))
+    #
+    # The trigger must be the *task* of auditing, not the word "编号": a
+    # formatting job that says "顺序编码制" mentions numbering without asking to
+    # keep the twins, and the bare `编号` pattern meant every such job shipped
+    # two entries with one DOI.
+    audit_numbers = bool(re.search(
+        r"重复(?:条目|文献|记录)?(?:检测|识别|排查|清单|核对|合并前|不合并)|查重|去重前|"
+        r"\bduplicate(?:s)?\s+(?:detect|list|audit|check)|\bdedup(?:e|licat\w*)\s+(?:report|audit)|"
+        r"编号(?:审计|核查|检查|断号|连续性)", task or "", re.I))
     if dupes:
         for d in dupes:
             for e in entries:
@@ -748,6 +756,32 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         venue = f"{e['venue']}, " if e.get("venue") else ""
         return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(authors)}. {title}[J]. {venue}{yr}{tail}.{doi}")
 
+    def _apa_name(p: str) -> str:
+        """APA 7 name form: family name, then given-name initials.
+
+        The list printed "Chen" and "Li & Okafor", which is neither APA nor
+        GB/T: a reference manager re-importing it cannot tell the surname from
+        the given name.  Initials are derived only when the record actually
+        carries a given name — "Chen et al." has none, so it stays "Chen".
+        """
+        toks = str(p or "").split()
+        if not toks:
+            return ""
+        if not p.isascii():
+            return p                      # CJK names keep their own order
+        if len(toks) == 1:
+            return toks[0]
+        last = toks[-1]
+        if re.fullmatch(r"[A-Z]\.?", last):
+            fam, given = toks[0], " ".join(toks[1:])
+        elif re.fullmatch(r"[A-Z]\.", toks[0]) or (
+                len(toks) > 1 and len(toks[0]) <= 2 and toks[0].isupper()):
+            fam, given = " ".join(toks[1:]), toks[0]
+        else:
+            fam, given = toks[-1], " ".join(toks[:-1])
+        ini = " ".join(f"{c[0]}." for c in re.findall(r"[A-Za-z]+", given)) if given else ""
+        return f"{fam}, {ini}".strip().rstrip(",")
+
     def apa(e):
         tail = ""
         if e.get("volume"):
@@ -758,6 +792,7 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             tail += f", {e['pages']}"
         venue = f"{e['venue']}{tail}. " if e.get("venue") else ""
         parts, marker = split_authors(e.get("authors"))
+        parts = [_apa_name(p) for p in parts]
         if not parts:
             names = str(e.get("authors") or "").strip()
         elif marker == "等":
@@ -771,7 +806,10 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         else:
             names = ", ".join(parts[:-1]) + ", & " + parts[-1]
         year = str(e.get("year") or "").strip() or "n.d."
-        return f"{names} ({year}). {e['title']}. {venue}".strip()
+        # APA 7 requires the DOI as a resolvable link; without it the entry
+        # cannot be followed, which is the one thing a reference list is for.
+        link = f" https://doi.org/{e['doi']}" if e.get("doi") else ""
+        return re.sub(r"\s+", " ", f"{names} ({year}). {e['title']}. {venue}{link}").strip()
 
     def bkey(e):
         """A stable, readable BibTeX key: familyname + year + first long word."""

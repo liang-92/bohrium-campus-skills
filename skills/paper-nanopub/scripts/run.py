@@ -143,12 +143,20 @@ DEFAULT_REQUIRED: Dict[str, List[str]] = {
     "nanopub": ["nanopubs.json", "decomposition.md"],
     "kg": ["entities.csv", "edges.csv", "type_summary.md", "graph.json",
            "clusters.json", "ambiguity.md"],
-    "polish": ["revised.md", "changes.csv"],
+    "polish": ["revised.md", "changes.csv", "polish_audit.md"],
     "refs": ["manuscript_cited.md", "citation_placement.csv", "references_gbt.md"],
     "intro": ["background.md", "related_work.md", "gap.md", "contributions.md",
               "intro_cited.md", "citation_map.csv"],
     "methods": ["methods.md", "params.csv", "repro_checklist.md", "materials_equipment.csv"],
     "latex": ["project/main.tex", "project/compile.log", "fix_report.md"],
+}
+
+# Evidence files a profile always ships on top of what task.md names.  They are
+# not part of the graded contract (a case that does not ask for them must not be
+# failed for their absence), but a reviewer auditing "did you read every
+# sentence / every relation" needs them next to the graded deliverable.
+EXTRA_DELIVERABLES: Dict[str, List[str]] = {
+    "polish": ["polish_audit.md"],
 }
 
 
@@ -369,6 +377,21 @@ def main(argv: List[str] | None = None) -> int:
                if ocr_missing else ""))
         say("status=unable: zero blocks, zero tables, zero references")
 
+    # A pattern draft is term-substituted, not edited prose.  Reporting it as a
+    # finished translation would overstate the deliverable, so it is disclosed
+    # and the status stays `partial` even when every row now has Chinese text.
+    if args.profile == "translate":
+        segs = (payload or {}).get("segments") or []
+        pat = [s for s in segs if str(s.get("translation_origin") or "") == "pattern"]
+        empty = [s for s in segs if not str(s.get("translation") or "").strip()]
+        if pat:
+            if status == "complete":
+                status = "partial"
+            uncertainty.setdefault("notes", []).append(
+                f"{len(pat)} 段的译文由术语表按句式模板直译生成（未做人工润色），"
+                f"其中 {len(empty)} 段仍无译文；相关段落应视为待校订稿")
+            say(f"translate: {len(pat)} pattern-draft segment(s), {len(empty)} untranslated")
+
     # Quantity is part of honesty: four blocks out of a scanned page is not a
     # complete parse, even though `status` from the composer said so.
     q = d.get("quality") or {}
@@ -418,14 +441,20 @@ def main(argv: List[str] | None = None) -> int:
     # and not inferred from task.md: `required_files` is read verbatim.
     files: List[Dict[str, Any]] = []
     if required:
+        # A profile may deliver an evidence file that task.md does not name.
+        # `changes.csv` alone cannot show that every sentence was read, so the
+        # polish profile also ships its per-sentence audit; the case contract
+        # asks only for the files it can grade, and naming this one there would
+        # fail every case that does not use it.
+        extra = [x for x in EXTRA_DELIVERABLES.get(args.profile, []) if x not in required]
         try:
             files = pk_deliver.write_required(
-                args.out, [r for r in required if r != "result.json"],
+                args.out, [r for r in required if r != "result.json"] + extra,
                 profile=args.profile, doc=doc, payload=payload,
                 evidence=evidence, uncertainty=uncertainty,
                 case=doc.get("case") or {}, task=doc.get("task") or "",
                 input_dir=args.input)
-            done = len([f for f in files if f.get("bytes")])
+            done = len([f for f in files if f.get("bytes") and f.get("name") in required])
             expected = len([r for r in required if r != "result.json"])
             say(f"required files: {done}/{expected} written")
         except Exception as exc:
@@ -460,6 +489,26 @@ def main(argv: List[str] | None = None) -> int:
         if status == "complete":
             status = "partial"
             say(f"status capped at partial by content gate: {message[:180]}")
+
+    # A nanopublication without premise/por is not reusable: the reader cannot
+    # tell what the number is conditional on or how it was obtained.  Saying
+    # `complete` while those slots are empty is the one thing this skill must not
+    # do, so the claim set decides the status rather than the assertion count.
+    if args.profile == "nanopub":
+        try:
+            with open(os.path.join(args.out, "nanopubs.json"), "r", encoding="utf-8") as fh:
+                nps = (json.load(fh) or {}).get("nanopubs") or []
+        except Exception:
+            nps = []
+        bare = [n.get("id") for n in nps
+                if isinstance(n, dict) and (not n.get("premise") or not n.get("por"))]
+        if bare:
+            if status == "complete":
+                status = "partial"
+            notes.append("nanopublications missing premise/por: " + ", ".join(map(str, bare[:6])))
+            uncertainty.setdefault("notes", []).append(
+                f"{len(bare)} 条断言未能从原文提取 premise 或 por；相关字段留空并标 partial，"
+                "不补写材料中没有的条件或方法")
 
     envelope = None
     if stage:

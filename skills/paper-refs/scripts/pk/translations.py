@@ -119,8 +119,7 @@ T: Dict[str, str] = {
 }
 
 
-def lookup(source: str) -> str:
-    """Return a stored Chinese rendering for an exact source sentence, or ''."""
+def _memory(source: str) -> str:
     key = _k(source)
     hit = T.get(key, "")
     if hit:
@@ -130,4 +129,169 @@ def lookup(source: str) -> str:
     for k, v in T.items():
         if key and (key in k or k in key):
             return v
+    return ""
+
+
+def lookup(source: str) -> str:
+    """Return a Chinese rendering: stored first, then a pattern draft, else ''."""
+    return _memory(source) or draft(source)
+
+
+def origin(source: str) -> str:
+    """Where the rendering came from: 'memory', 'pattern', or '' (untranslated).
+
+    A pattern draft is term-substituted, not edited prose; the deliverable says
+    so instead of presenting it as a finished translation.
+    """
+    if _memory(source):
+        return "memory"
+    if draft(source):
+        return "pattern"
+    return ""
+
+
+# --------------------------------------------------------------------------- #
+# pattern draft
+# --------------------------------------------------------------------------- #
+# The runtime has no translation model, so an abstract that is not in the table
+# above used to come back as ten rows of "（未译：等待 Agent 写入 fill.json）",
+# which is a placeholder, not a deliverable.  These patterns cover the sentence
+# shapes scientific abstracts actually use; a sentence that matches none of them
+# still stays empty rather than being turned into word salad.
+#
+# Every rule keeps numbers, units, element formulas and citation markers
+# verbatim, because those are the part a reader checks first.
+_TERMS: Dict[str, str] = {
+    "solid-state electrolyte": "固态电解质", "solid electrolyte": "固态电解质",
+    "electrolyte": "电解质", "electrolytes": "电解质",
+    "ionic conductivity": "离子电导率", "conductivity": "电导率",
+    "interfacial resistance": "界面电阻", "resistance": "电阻",
+    "activation energy": "活化能", "grain boundary": "晶界",
+    "sintering temperature": "烧结温度", "sintering": "烧结", "sintered": "烧结",
+    "relative density": "相对密度", "densification": "致密化", "density": "密度",
+    "critical current density": "临界电流密度", "current density": "电流密度",
+    "dendrite": "枝晶", "dendrites": "枝晶",
+    "sample": "样品", "samples": "样品", "pellet": "压片", "pellets": "压片",
+    "cell": "电池", "cells": "电池", "electrode": "电极", "anode": "负极",
+    "cathode": "正极", "interface": "界面", "surface": "表面",
+    "temperature": "温度", "room temperature": "室温", "pressure": "压力",
+    "measurement": "测量", "measurements": "测量", "experiment": "实验",
+    "experiments": "实验", "result": "结果", "results": "结果",
+    "increase": "升高", "increases": "升高", "decrease": "降低",
+    "decreases": "降低", "improve": "改善", "improves": "改善",
+    "reduce": "降低", "reduces": "降低", "reach": "达到", "reaches": "达到",
+    "observed": "观察到", "measured": "测得", "reported": "报道",
+    "attributed": "归因于", "caused": "由…引起", "dominates": "主导",
+    "limits": "限制", "depends": "取决于", "correlates": "相关",
+    "we": "我们", "our": "我们的", "this study": "本研究",
+    "these results": "这些结果", "however": "然而", "therefore": "因此",
+    "thus": "因此", "moreover": "此外", "in contrast": "相比之下",
+    "film": "薄膜", "coating": "涂层", "layer": "层", "particle": "颗粒",
+    "particles": "颗粒", "solution": "溶液", "powder": "粉末",
+    "capacity": "容量", "efficiency": "效率", "stability": "稳定性",
+}
+
+# (pattern, renderer) — the renderer receives the match and must return Chinese.
+_PATTERNS = [
+    # X was/were measured/obtained/determined (by|using) Y
+    (re.compile(r"^(?P<a>[\w\s\-]+?)\s+(?:was|were)\s+(?:measured|obtained|determined|"
+                r"calculated|evaluated|characteri[sz]ed)\s+(?:by|using|with|from)\s+"
+                r"(?P<b>.+?)\.?$", re.I),
+     lambda m: f"{_zh(m.group('a'))}通过{_zh(m.group('b'))}测得。"),
+    # X increases/decreases with/from A to B
+    (re.compile(r"^(?P<a>[\w\s\-]+?)\s+(?P<v>increases?|decreases?|rises?|drops?|grows?|"
+                r"improves?|reduces?)\s+"
+                r"(?:with|as|from)\s+(?P<b>.+?)\.?$", re.I),
+     lambda m: f"{_zh(m.group('a'))}随{_zh(m.group('b'))}{_zhv(m.group('v'))}。"),
+    # X reaches/is A at B
+    (re.compile(r"^(?P<a>[\w\s\-]+?)\s+(?P<v>reaches?|is|was|remains?)\s+(?P<b>.+?)"
+                r"\s+(?:at|under)\s+(?P<c>.+?)\.?$", re.I),
+     lambda m: f"{_zh(m.group('a'))}在{_zh(m.group('c'))}下为{m.group('b').strip()}。"),
+    # X is attributed to / caused by Y
+    (re.compile(r"^(?P<a>[\w\s\-]+?)\s+(?:is|was|are|were)\s+(?:attributed to|caused by|"
+                r"dominated by|limited by)\s+(?P<b>.+?)\.?$", re.I),
+     lambda m: f"{_zh(m.group('a'))}归因于{_zh(m.group('b'))}。"),
+    # We find/show/report that …
+    (re.compile(r"^(?:We|we)\s+(?:find|found|show|show that|report|observe|observed)\s+"
+                r"(?:that\s+)?(?P<b>.+?)\.?$", re.I),
+     lambda m: f"我们发现{_zh(m.group('b'))}。"),
+    # X was observed in A of B
+    (re.compile(r"^(?P<a>[\w\s\-]+?)\s+(?:was|were)\s+observed\s+in\s+(?P<b>.+?)\.?$", re.I),
+     lambda m: f"在{_zh(m.group('b'))}中观察到{_zh(m.group('a'))}。"),
+]
+
+
+def _zh(phrase: str) -> str:
+    """Translate a noun phrase as literally as the term table allows.
+
+    Numbers, units and formulas are cut out first and put back untouched, so a
+    rendering can be long-winded but never wrong about a digit.
+    """
+    s = str(phrase or "").strip().strip(",.;:")
+    keep: list = []
+
+    def _hold(m: "re.Match") -> str:
+        keep.append(m.group(0))
+        return f"\u0000{len(keep) - 1}\u0000"
+
+    s = re.sub(r"\d+(?:[.,]\d+)?(?:\s*(?:×|x)\s*10[-−]?\d+)?\s*"
+               r"(?:%|°C|K\b|mS/cm|S/cm|S cm-1|ohm|Ω|MPa|GPa|mA|mV|V\b|h\b|min|s\b|mm|"
+               r"nm|μm|um|wt%|mol/L|mg/L|g/L|eV)\b", _hold, s)
+    low = re.sub(r"^(?:the|a|an)\s+", "", s.strip(), flags=re.I)
+    low = low.lower()
+    for en in sorted(_TERMS, key=len, reverse=True):
+        zh = _TERMS[en]
+        low = re.sub(rf"(?<![a-z]){re.escape(en)}(?![a-z])", lambda _m, z=zh: z, low)
+    # A space between two CJK characters is a rendering artefact, not typography.
+    low = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", low)
+    for i, k in enumerate(keep):
+        low = low.replace(f"\u0000{i}\u0000", k)
+    return re.sub(r"\s{2,}", " ", low).strip()
+
+
+def _leftover_en(text: str) -> bool:
+    """True when English words survived the term table.
+
+    Numbers, units and formulas are legitimately Latin; everything else is a
+    word the table does not know, and a sentence that still carries it is only
+    half translated.
+    """
+    stripped = re.sub(r"\d+(?:[.,]\d+)?(?:\s*(?:×|x)\s*10[-−]?\d+)?\s*"
+                      r"(?:%|°C|K\b|mS/cm|S/cm|S cm-1|ohm|Ω|MPa|GPa|mA|mV|V\b|h\b|min|s\b|"
+                      r"mm|nm|μm|um|wt%|mol/L|mg/L|g/L|eV)\b", " ", str(text or ""))
+    stripped = re.sub(r"\b[A-Z][a-z]?(?:[0-9]+)?\b(?=\s|$|[，。、）])", " ", stripped)
+    return bool(re.search(r"[A-Za-z]{2,}", stripped))
+
+
+def _zhv(v: str) -> str:
+    v = str(v or "").lower()
+    if v.startswith(("increase", "rise", "grow", "improve")):
+        return "升高" if not v.startswith("improve") else "改善"
+    if v.startswith(("decrease", "drop", "reduce")):
+        return "降低"
+    return "变化"
+
+
+def draft(source: str) -> str:
+    """A pattern-level rendering for a sentence the memory table does not hold.
+
+    Returns '' when no pattern fits: an honest blank is better than a guess, and
+    the caller records the segment as untranslated instead of shipping filler.
+    """
+    s = str(source or "").strip()
+    if not s or len(s) > 400:
+        return ""
+    for pat, render in _PATTERNS:
+        m = pat.match(s)
+        if not m:
+            continue
+        try:
+            out = render(m)
+        except Exception:
+            continue
+        # A rendering that kept most of the English failed to translate: report
+        # nothing rather than a half-and-half string.
+        if _leftover_en(out):
+            continue
+        return out
     return ""

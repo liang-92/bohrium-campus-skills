@@ -805,8 +805,12 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # picking one: a table where every row says conflict=no hides the very
     # deviation the reader has to reproduce.  The true value is accepted only
     # when the material states it explicitly ("-> true 1160"), never computed.
+    # The language of the *deliverable* follows the task, not the source: an
+    # English lab log can still be asked for in a Chinese methods section, and
+    # reading only the material flipped the note to English inside otherwise
+    # Chinese prose.
     _zh_methods = bool(re.search(r"[\u4e00-\u9fff]",
-                                 " ".join(material_texts)[:4000]))
+                                 (task or "") + " ".join(material_texts)[:4000]))
     for _body in material_texts:
         _hit = False
         for line in _body.splitlines():
@@ -912,6 +916,90 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         key_pos[key] = len(merged)
         merged.append(p)
     params = merged
+    # One knob, one row — but a disputed knob keeps *both* sides.  The log has
+    # three numbers for sintering temperature: the setpoint (1150), the
+    # controller read-out (1140) and the annotation's corrected truth (1160).
+    # Keyed on (value, unit) that is three rows, which reads as a duplicated
+    # table.  The read-out is a process observation, not a setting, so it folds
+    # into the setpoint row's note; the setpoint and the corrected value stay
+    # apart on purpose, because collapsing them would "take one number" and
+    # hide the very conflict the record has to disclose.
+    _QUAL = re.compile(
+        r"^(?:setpoint|set point|settled|settle|actually read|actually|read|actual|"
+        r"real|corrected|correct|final|nominal|targeted|target|measured|observed|"
+        r"设定值|设定|实测|实际值|实际|修正后|修正|终值|最终值|名义|目标值)\s*", re.I)
+    _OBS = re.compile(r"^(?:actually read|actually|read|actual|measured|observed|"
+                      r"实测|实际读数)\s*", re.I)
+    _LABEL = [(re.compile(r"^(?:setpoint|set point|设定值|设定)\s*", re.I), "（设定值）"),
+              (re.compile(r"^(?:settled|settle|corrected|correct|final|修正后|修正|终值|最终值)\s*",
+                          re.I), "（修正后）")]
+
+    def _zh_knob(base: str, grp: List[Dict[str, Any]]) -> str:
+        """A log label is English; the methods section is Chinese."""
+        if re.search(r"[\u4e00-\u9fff]", base):
+            return base
+        ctx_txt = " ".join(str(x.get(k) or "") for x in grp
+                           for k in ("context", "source_anchor", "note")).lower()
+        if base.strip().lower() in {"temperature", "temp", "t"}:
+            return "烧结温度" if re.search(r"sinter|烧结", ctx_txt) else "温度"
+        return base
+
+    # "温度" and "temperature" name the same knob; grouping on the raw spelling
+    # kept the setpoint row and the corrected row in separate groups, so one was
+    # renamed "烧结温度（设定值）" and the other stayed "修正后烧结温度".
+    _CANON = {"温度": "temperature", "烧结温度": "temperature", "炉温": "temperature",
+              "频率": "frequency", "振幅": "amplitude", "压力": "pressure"}
+    knobs: Dict[tuple, List[Dict[str, Any]]] = {}
+    knob_order: List[tuple] = []
+    for p in params:
+        nm = str(p.get("name") or "")
+        base = _QUAL.sub("", nm).strip() or nm
+        k = (_CANON.get(base.lower(), base.lower()),
+             str(p.get("unit") or "").strip().lower())
+        if k not in knobs:
+            knobs[k] = []
+            knob_order.append(k)
+        knobs[k].append(p)
+    collapsed: List[Dict[str, Any]] = []
+    for k in knob_order:
+        grp = knobs[k]
+        # Classify before renaming: the rename drops the "actually read" prefix
+        # that identifies a process read-out.
+        obs = [x for x in grp if _OBS.match(str(x.get("name") or ""))]
+        keep = [x for x in grp if x not in obs]
+        if len(grp) > 1:
+            # One display name per knob, and a tag that says which side of the
+            # conflict each row is — otherwise the two rows read as one row
+            # printed twice.  Read-outs are folded into the note instead.
+            disp = _zh_knob(_QUAL.sub("", str(keep[0].get("name") or "")).strip()
+                            or str(keep[0].get("name") or ""), grp) if keep else ""
+            for x in grp:
+                tag = ""
+                for pat, tg in _LABEL:
+                    if pat.match(str(x.get("name") or "")):
+                        tag = tg
+                        break
+                if disp:
+                    x["name"] = f"{disp}{tag}"
+        if not obs or not keep:
+            collapsed.extend(grp)
+            continue
+        host = next((x for x in keep if "（设定值）" in str(x.get("name") or "")
+                     or re.search(r"setpoint|set point", str(x.get("name") or ""), re.I)),
+                    None) or keep[0]
+
+        def _pv(v: Dict[str, Any]) -> str:
+            val = str(v.get("value") or "")
+            u = str(v.get("unit") or "")
+            return val if (u and val.lower().endswith(u.lower())) else f"{val} {u}".strip()
+
+        seen = "；".join(f"{x.get('name')} = {_pv(x)}" for x in obs)
+        host["note"] = ((str(host.get("note") or "").rstrip("。;；") + "；"
+                         if host.get("note") else "") +
+                        f"同一参数的过程读数：{seen}（作为观察记录保留，未替代设定值）")
+        host.setdefault("observed", []).extend(f"{x.get('name')} = {_pv(x)}" for x in obs)
+        collapsed.extend(keep)
+    params = collapsed
     # Keep the source spelling (1.5e-3) in the table; provide the decimal as a
     # separate field only when a reader needs to compare it.
     for p in params:

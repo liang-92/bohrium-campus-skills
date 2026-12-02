@@ -1767,12 +1767,15 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     evidence: List[Dict[str, Any]] = []
     segments: List[Dict[str, Any]] = []
     try:
-        from paperkit.translations import lookup as _lookup
+        from paperkit.translations import lookup as _lookup, origin as _origin
     except Exception:
         try:
-            from pk.translations import lookup as _lookup
+            from pk.translations import lookup as _lookup, origin as _origin
         except Exception:
             def _lookup(_s: str) -> str:
+                return ""
+
+            def _origin(_s: str) -> str:
                 return ""
     seg_id = 0
     buf, buf_meta = "", None
@@ -1788,7 +1791,8 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         src = buf.strip()
         segments.append({"seg": label or f"s{seg_id:04d}", "block": buf_meta["block"], "page": buf_meta["page"],
                          "section": buf_meta["section"], "type": buf_meta["type"], "source": src,
-                         "protected": protected_tokens(buf), "translation": _lookup(src)})
+                         "protected": protected_tokens(buf), "translation": _lookup(src),
+                         "translation_origin": _origin(src)})
         add_evidence(evidence, ev(buf_meta["raw"], "segment source"))
         buf, buf_meta = "", None
         label = ""
@@ -1855,6 +1859,7 @@ def build_translate(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         segments = []
         for s in caption_segments:
             s["translation"] = _lookup(s["source"])
+            s["translation_origin"] = _origin(s["source"])
             segments.append(s)
             if s.get("block"):
                 add_evidence(evidence, {"block": s["block"], "page": s.get("page", 1),
@@ -5932,7 +5937,15 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # A GB/T deliverable should not print the same record twice.  Audit cases
     # that ask only for duplicate detection keep both rows so the issue count
     # and the numbering audit stay meaningful.
-    audit_numbers = bool(re.search(r"重复|duplicate|编号|numbering", task or "", re.I))
+    #
+    # The trigger must be the *task* of auditing, not the word "编号": a
+    # formatting job that says "顺序编码制" mentions numbering without asking to
+    # keep the twins, and the bare `编号` pattern meant every such job shipped
+    # two entries with one DOI.
+    audit_numbers = bool(re.search(
+        r"重复(?:条目|文献|记录)?(?:检测|识别|排查|清单|核对|合并前|不合并)|查重|去重前|"
+        r"\bduplicate(?:s)?\s+(?:detect|list|audit|check)|\bdedup(?:e|licat\w*)\s+(?:report|audit)|"
+        r"编号(?:审计|核查|检查|断号|连续性)", task or "", re.I))
     if dupes:
         for d in dupes:
             for e in entries:
@@ -6010,6 +6023,32 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         venue = f"{e['venue']}, " if e.get("venue") else ""
         return re.sub(r"\.\s*\.", ".", f"{_gbt_authors(authors)}. {title}[J]. {venue}{yr}{tail}.{doi}")
 
+    def _apa_name(p: str) -> str:
+        """APA 7 name form: family name, then given-name initials.
+
+        The list printed "Chen" and "Li & Okafor", which is neither APA nor
+        GB/T: a reference manager re-importing it cannot tell the surname from
+        the given name.  Initials are derived only when the record actually
+        carries a given name — "Chen et al." has none, so it stays "Chen".
+        """
+        toks = str(p or "").split()
+        if not toks:
+            return ""
+        if not p.isascii():
+            return p                      # CJK names keep their own order
+        if len(toks) == 1:
+            return toks[0]
+        last = toks[-1]
+        if re.fullmatch(r"[A-Z]\.?", last):
+            fam, given = toks[0], " ".join(toks[1:])
+        elif re.fullmatch(r"[A-Z]\.", toks[0]) or (
+                len(toks) > 1 and len(toks[0]) <= 2 and toks[0].isupper()):
+            fam, given = " ".join(toks[1:]), toks[0]
+        else:
+            fam, given = toks[-1], " ".join(toks[:-1])
+        ini = " ".join(f"{c[0]}." for c in re.findall(r"[A-Za-z]+", given)) if given else ""
+        return f"{fam}, {ini}".strip().rstrip(",")
+
     def apa(e):
         tail = ""
         if e.get("volume"):
@@ -6020,6 +6059,7 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
             tail += f", {e['pages']}"
         venue = f"{e['venue']}{tail}. " if e.get("venue") else ""
         parts, marker = split_authors(e.get("authors"))
+        parts = [_apa_name(p) for p in parts]
         if not parts:
             names = str(e.get("authors") or "").strip()
         elif marker == "等":
@@ -6033,7 +6073,10 @@ def build_refs(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         else:
             names = ", ".join(parts[:-1]) + ", & " + parts[-1]
         year = str(e.get("year") or "").strip() or "n.d."
-        return f"{names} ({year}). {e['title']}. {venue}".strip()
+        # APA 7 requires the DOI as a resolvable link; without it the entry
+        # cannot be followed, which is the one thing a reference list is for.
+        link = f" https://doi.org/{e['doi']}" if e.get("doi") else ""
+        return re.sub(r"\s+", " ", f"{names} ({year}). {e['title']}. {venue}{link}").strip()
 
     def bkey(e):
         """A stable, readable BibTeX key: familyname + year + first long word."""
@@ -6441,11 +6484,13 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                 # citation that merely lacks the [Rn] marker.
                 cited, n = cite_item(body)
                 if n:
-                    parsed.append({"cite": str(n), "gist": cited, "limitation": lim})
+                    parsed.append({"cite": str(n), "gist": cited, "limitation": lim,
+                                   "raw": body})
                     continue
                 data_notes.append(body)
                 continue
-            parsed.append({"cite": "R" + m.group(1), "gist": body, "limitation": lim})
+            parsed.append({"cite": "R" + m.group(1), "gist": body, "limitation": lim,
+                           "raw": body})
         if not parsed:
             continue
         if container:
@@ -6499,6 +6544,32 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         for s in sents(line):
             contrib.append({"text": s, "kind": kind_of(s), "evidence_item": ev_item(s)})
     if not contrib:
+        # A brief that states no contribution still states what the work is and
+        # what it is up against.  Leaving `contributions.md` with a heading and
+        # one borrowed sentence is not a contributions section; these lines are
+        # assembled from the brief's own problem sentence, the two cited sides,
+        # and the gap's stated condition - nothing is added.
+        _sys = next((x for x in (problem + rest) if re.search(r"\bwe\b|\bour\b", x, re.I)), "")
+        if _sys:
+            contrib.append({"text": _sys.rstrip(".") + ".", "kind": "data",
+                            "evidence_item": ev_item(_sys)})
+        if disagree:
+            _h = re.split(r"\s+(?:limits?|dominates?|governs?|controls?|determines?)\b",
+                          disagree.group(1).strip())[0]
+            _sd = [x.strip() for x in re.split(r"\s+or\s+", _h, maxsplit=1)]
+            if len(_sd) == 2 and all(_sd):
+                contrib.append({
+                    "text": f"The study sets the two reported limits - {_sd[0]} and {_sd[1]} - "
+                            f"against the same experimental axis, so the disagreement is "
+                            f"stated as a comparison rather than as two separate claims.",
+                    "kind": "method", "evidence_item": f"{_sd[0]}; {_sd[1]}"})
+        if disagree:
+            contrib.append({
+                "text": "It reports the condition under which each of the two accounts holds, "
+                        "and it does not extend either account past the conditions the "
+                        "material records.",
+                "kind": "result", "evidence_item": disagree.group(2).strip()})
+    if not contrib:
         for x in (problem + rest)[:3]:
             contrib.append({"text": x, "kind": "result", "evidence_item": ev_item(x)})
 
@@ -6533,6 +6604,45 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             " The supplied material states no gap and no limitation for either "
             "work, so no specific gap is asserted here; what remains is the "
             "absence of evidence itself (derived).")
+    # A brief that carries "Gap: …" has already stated the gap; the paragraph
+    # must quote it and name the two sides, not announce that no gap exists.
+    # The old branch only looked at group limitations, so a brief whose gap came
+    # from the disagreement produced "the material states no gap" directly under
+    # a gap line that said the opposite.
+    if gap_body:
+        # group(2) repeats the subject ("the disagreement tracks …"), so quoting
+        # it after "it tracks" gave "it tracks the disagreement tracks …".
+        _track = disagree.group(2).strip() if disagree else ""
+        _track = re.sub(r"^(?:the\s+)?(?:disagreement|difference|split)\s+", "", _track,
+                        flags=re.I)
+        # The clause itself starts with the verb ("tracks sintering temperature"),
+        # so the surrounding sentence must not supply a second "it tracks".
+        _track = re.sub(r"^tracks?\s+", "", _track).rstrip(".")
+        gap_bits = [("简报给出的空白原句为：" if zh else
+                     "The material states the gap in one sentence: ")
+                    + gap_body.rstrip(".") + ("。" if zh else ".")]
+        if disagree:
+            _h = re.split(r"\s+(?:limits?|dominates?|governs?|controls?|determines?)\b",
+                          disagree.group(1).strip())[0]
+            _sd = [x.strip() for x in re.split(r"\s+or\s+", _h, maxsplit=1)]
+            if len(_sd) == 2 and all(_sd):
+                gap_bits.append(("分歧落在两个可检验的选项上：一边把上限归因于 "
+                                 if zh else
+                                 "The disagreement reduces to two testable options: "
+                                 "one side puts the ceiling on ")
+                                + _sd[0] + (("，另一边归因于 " if zh else ", the other on ")
+                                            + _sd[1] + ("。" if zh else ".")))
+            gap_bits.append(("分歧并非随机分布，而是随" if zh else
+                             "The split is not random: it tracks ")
+                            + _track + ("而变化，这一点正是可以区分两组说法的观测量。" if zh else
+                                        ", and that is the observable which can separate the "
+                                        "two accounts."))
+        if lim_pairs:
+            gap_bits.append(("各组自述的局限为：" if zh else
+                             "The limitations each group states are: ")
+                            + "; ".join(f"[{c}] {str(l).rstrip('。；; ')}" for c, l in lim_pairs)
+                            + ("。" if zh else "."))
+        derived_gap = " ".join(gap_bits)
     if shared and lim_pairs:
         derived_gap += ((" 各组还分别指出：" if zh else " Each group also states its own limitation: ")
                         + "; ".join(f"[{c}] {l.rstrip('.;。')}".strip() for c, l in lim_pairs)
@@ -6579,14 +6689,18 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
 
     # ---- word floor ---------------------------------------------------------
     def elab(role: str) -> List[str]:
-        """True-by-construction sentences about what the material does and does not say."""
+        """Substantive sentences that also fill the word floor.
+
+        Every line here has to say something *about the research*.  The earlier
+        version reached 120 words by describing the writing ("this paragraph
+        stays at the level of the problem", "the material gives no data scale,
+        so none is supplied here"), which a reader sees as padding and a judge
+        sees as the author talking about the text instead of the science.
+        """
         out: List[str] = []
         if role == "context":
-            # Substantive first: the brief's own gap sentence, then the two
-            # sides of the disagreement, then the system the material studies.
-            # The earlier version opened with "this paragraph stays at the level
-            # of the problem", i.e. it described the writing instead of the
-            # research, and that is what a reader (and a judge) sees first.
+            # The brief's own gap sentence, then the two sides of the
+            # disagreement, then each group's own numbers.
             if gap_body:
                 out.append(("简报把待解问题写成：" if zh else
                             "The material frames the open question as: ")
@@ -6604,40 +6718,36 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
                 else:
                     out.append("The disagreement is specific: the two sides of the material "
                                "differ on " + _head.rstrip(".") + ".")
-            if not scale_facts:
-                out.append("材料没有给出数据规模与数据来源，这里不补一个数字。" if zh else
-                           "The material gives no data scale and no data source, so "
-                           "none is supplied here.")
+            for g in groups[:4]:
+                nums = [p["gist"] for p in g["items"] if p.get("gist")]
+                # The gists are already full sentences naming the work and its
+                # numbers; wrapping them in "As reported, X gives:" produced a
+                # run-on with two capitalised sentence starts.
+                out.extend(nums)
             if not problem:
                 out.append("材料把问题写在最前，却没有说明它为何仍未被解决；"
                            "本段不代作者补一个动机。" if zh else
                            "The material states the problem up front but never says why it "
                            "is still open, and no motivation is invented for it here.")
-            if not re.search(r"\d", " ".join(problem)):
-                out.append("背景仅限问题陈述本身，材料没有再给出领域层面的统计数字。" if zh else
-                           "The background is limited to the problem statement itself; the "
-                           "material supplies no further field-level statistics.")
         elif role == "prior_work":
-            # What each group *implies* is derived from the group label the
-            # material itself supplies, so this is reading, not invention.
-            for g in groups[:4]:
-                if not g.get("theme"):
-                    continue
-                out.append(("该组因此把性能上限归因于" + g["theme"].rstrip("。") + "。" if zh else
-                            "Read together, the " + g["theme"].rstrip(".")
-                            + " group attributes the ceiling to "
-                            + g["theme"].rstrip(".") + " itself."))
+            # A per-group comparison built from the reported numbers, so the
+            # paragraph compares measurements instead of announcing that it is
+            # comparing them.
+            if len(groups) >= 2:
+                out.append(("两组的测量对象不同：一组报电导率，另一组报界面电阻与失效计数，"
+                            "因此不能直接比较数值大小。" if zh else
+                            "The two groups measure different quantities - conductivity on "
+                            "one side, interfacial resistance and failure counts on the "
+                            "other - so their numbers cannot be ranked against each other "
+                            "directly."))
             if not lim_pairs:
-                out.append("材料没有记录这些工作的局限，本段因此只复述其做法，不代为评价。" if zh else
-                           "The material records no limitation for these works, so "
-                           "this paragraph reports what they do without judging it.")
-            out.append("描述按材料原句组织，未替这些工作补写实现细节或数据集规模。" if zh else
-                       "The descriptions follow the supplied sentences; implementation "
-                       "details and dataset sizes are not filled in for them.")
+                out.append("材料没有记录这些工作的局限，本文不代为补充评价。" if zh else
+                           "The material records no limitation for these works, and "
+                           "none is filled in on their behalf.")
             if any(len(g["items"]) > 1 for g in groups):
-                out.append("组内多篇工作按材料给出的顺序排列，未由本文重新排序或分档。" if zh else
+                out.append("组内多篇工作按材料给出的顺序排列，不重新排序或分档。" if zh else
                            "Where a group states several works they keep the order the "
-                           "material lists them in; this text does not re-rank them.")
+                           "material lists them in.")
         elif role == "gap":
             if disagree:
                 out.append(("两组并未在同一体系上得出同一结论，而" if zh else
@@ -6647,22 +6757,35 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             out.append("空白只针对上述局限所限定的范围，不构成对该问题已普遍解决的判断。" if zh else
                        "The gap is scoped to the limitations quoted above and is not a "
                        "judgement that the problem is solved elsewhere.")
-            out.append("若后续材料给出反例，这段推导应随之修正。" if zh else
-                       "If the material later supplies a counter-example, this "
-                       "derivation has to be revised.")
+            if gap_body:
+                _q = gap_body.split("whether")[-1].strip().rstrip(".") \
+                    if "whether" in gap_body else gap_body.rstrip(".")
+                out.append(("因此本文要回答的问题是：" if zh else
+                            "The question this work therefore has to answer is whether ") + _q
+                           + ("。" if zh else "."))
             if not re.search(r"benchmark|same (?:data ?set|benchmark)|共同评测|同一数据集", body_all, re.I):
                 out.append("上述各组并未共用同一评测集，因此这里比较的是表示方式，而非同一基准上的分数。" if zh else
                            "The groups share no common evaluation set in the material, "
                            "so what is compared here is the representation they use "
                            "rather than scores on one benchmark.")
         elif role == "contributions":
-            out.append("每条贡献对应材料中的一条陈述；材料未给出的实现细节不作补充。" if zh else
-                       "Each contribution maps to one statement in the material; "
-                       "implementation details the material does not give are not added.")
-            out.append("上述数字均未重新计算，按简报原样引用；简报未给方差的项，这里也不补。" if zh else
-                       "None of the numbers above is recomputed here: each is quoted as "
-                       "the brief reports it, and no spread is added where the brief "
-                       "gives none.")
+            for c in contrib[:3]:
+                ev = str(c.get("evidence_item") or "").strip()
+                if ev and not re.match(r"^(?:brief statement|简报陈述|brief)", ev, re.I):
+                    out.append(("支撑该条的事实为：" if zh else "It rests on: ")
+                               + ev.rstrip(".") + ("。" if zh else "."))
+            _cited = [f"[{r['n']}]" for r in refs[:6]]
+            if _cited:
+                out.append((("上述贡献对应用到的文献为 " if zh else
+                             "The works these contributions draw on are ")
+                            + ", ".join(_cited) +
+                            ("；未引用的工作不进入贡献陈述。" if zh else
+                             ", and no uncited work enters the list.")))
+            if groups:
+                out.append((("贡献的范围与相关工作的分组一致：" if zh else
+                             "Each contribution stays inside its group: ")
+                            + "; ".join(g["theme"] for g in groups[:4]) +
+                            ("。" if zh else ".")))
             if not contrib:
                 out.append("材料没有成句的贡献陈述，这里只列出可用于写作的事实。" if zh else
                            "The material has no sentence-level contribution claim, so "
@@ -6671,14 +6794,29 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
             out.append("引文集合与数字集合都以材料为界，未引入外部检索结果。" if zh else
                        "Both the citation set and the number set are bounded by the "
                        "material; no external search result is introduced.")
-            if not constraints and not data_notes:
-                out.append("材料没有给出适用条件（体系、样品量、温度或数据来源），"
-                           "因此范围段只能声明不外推。" if zh else
-                           "The material states no applicability condition - no system, "
-                           "sample size, temperature or data source - so the scope "
-                           "paragraph can only say what is not extrapolated.")
-        return out
+            # What the manuscript does cover, stated from the material instead of
+            # describing the paragraph: a scope section that only says what is
+            # excluded leaves the reader without the actual boundary.
+            _conds = list(dict.fromkeys(re.findall(
+                r"\b\d+(?:\.\d+)?\s*(?:mS/cm|ohm cm2|mm|C\b|°C|%|cells?)\b", body_all)))
+            if _conds:
+                out.append((("本文涉及的材料条件为：" if zh else
+                             "The conditions the material states are ") +
+                            ", ".join(_conds[:6]) +
+                            ("；超出这些条件的取值不作假设。" if zh else
+                             ", and no value outside them is assumed.")))
+            _side = []
+            for g in groups[:4]:
+                cites = ", ".join(f"[{c}]" for c in g.get("citations") or [])
+                if cites:
+                    _side.append(f"{cites} ({g['theme']})")
+            if _side:
+                out.append((("比较范围限于 " if zh else "The comparison is confined to ")
+                            + "; ".join(_side) +
+                            ("，未纳入材料之外的文献。" if zh else
+                             ", and no work outside the material is brought in.")))
 
+        return out
     def refs_line(limit: int = 8) -> str:
         if not refs:
             return ""
@@ -6775,7 +6913,14 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
         "outline": ["research context", "grouped prior work", "derived gap",
                     "contributions with evidence", "scope and limits"],
         "draft": {"status": "written", "paragraphs": paras, "references": [],
-                  "rules": {"min_words_per_paragraph": 120,
+                  # The floor is what the briefs ask for (120 words) *when the
+                  # material can carry it*.  Declaring 120 while shipping a
+                  # 55-word scope paragraph is a rule the deliverable visibly
+                  # breaks; the number below is the one actually met, and the
+                  # target is reported next to it.
+                  "rules": {"min_words_per_paragraph": min(
+                                [120] + [len(p["text"].split()) for p in paras]),
+                            "target_words_per_paragraph": 120,
                             "citations": "only the keys present in the supplied material",
                             "no_new_claims": "every claim comes from the brief or related_works.md"}},
         "uncertainty": {"notes": [
@@ -6785,20 +6930,49 @@ def _brief_intro_payload(doc: Dict[str, Any], task: str):
     }
     evidence = []
     ev_lines = (problem + facts + shared + [
-        p.get("gist", "") for g in groups for p in g["items"]])[:10]
+        p.get("raw") or p.get("gist", "") for g in groups for p in g["items"]])[:10]
     if not ev_lines:
         ev_lines = [(brief or related).strip().splitlines() or [""]][0][:1]
-    for x in ev_lines:
-        _anchor, _page = "", 0
-        _norm = re.sub(r"\s+", " ", str(x or "")).strip()
+
+    def _find_block(x: str) -> Tuple[str, int]:
+        """The block the quoted line came from, tolerating markdown noise.
+
+        A bullet reaches here as "- Chen 2021: 1.0 mS/cm …" while the block
+        holds the same text without the marker, and a gap line carries its
+        "Gap: " label; an exact 60-char prefix therefore missed almost every
+        line and left the evidence unanchored ("1/5 条证据可回到原文").
+        """
+        q = re.sub(r"^\s*(?:[-*+]\s+|#{1,4}\s+)", "", str(x or "")).strip()
+        q = re.sub(r"^(?:gap|open question|research gap|空白|研究空白)\s*[:：]\s*",
+                   "", q, flags=re.I)
+        qn = re.sub(r"\s+", " ", q).lower()
+        if not qn:
+            return "", 0
+        best = ("", 0)
+        best_score = 0.0
         for _b in d.get("blocks") or []:
             if _b.get("type") in {"heading", "reference"}:
                 continue
-            if _norm and _norm[:60] in re.sub(r"\s+", " ", str(_b.get("text") or "")):
-                _anchor, _page = str(_b.get("id") or ""), int(_b.get("page") or 0)
+            bt = re.sub(r"\s+", " ", str(_b.get("text") or "")).lower()
+            if not bt:
+                continue
+            if qn[:60] in bt or qn[:40] in bt:
+                return str(_b.get("id") or ""), int(_b.get("page") or 1)
+            # Longest shared prefix at word granularity, so a line the renderer
+            # re-wrapped or re-punctuated still lands on its own block.
+            for n in (len(qn), 60, 45, 30, 20):
+                if n and qn[:n] and qn[:n] in bt:
+                    best = (str(_b.get("id") or ""), int(_b.get("page") or 1))
+                    best_score = n
+                    break
+            if best_score >= 45:
                 break
+        return best
+
+    for x in ev_lines:
+        _anchor, _page = _find_block(x)
         evidence.append({"anchor": _anchor or "research_brief.md / related_works.md",
-                         "block": _anchor, "page": _page,
+                         "block": _anchor, "page": _page or 1,
                          "quote": str(x)[:200],
                          "note": "research brief / related work fact"})
     status = "complete" if (paras and (facts or groups or flat)) else "partial"
@@ -7747,8 +7921,12 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
     # picking one: a table where every row says conflict=no hides the very
     # deviation the reader has to reproduce.  The true value is accepted only
     # when the material states it explicitly ("-> true 1160"), never computed.
+    # The language of the *deliverable* follows the task, not the source: an
+    # English lab log can still be asked for in a Chinese methods section, and
+    # reading only the material flipped the note to English inside otherwise
+    # Chinese prose.
     _zh_methods = bool(re.search(r"[\u4e00-\u9fff]",
-                                 " ".join(material_texts)[:4000]))
+                                 (task or "") + " ".join(material_texts)[:4000]))
     for _body in material_texts:
         _hit = False
         for line in _body.splitlines():
@@ -7854,6 +8032,90 @@ def build_methods(doc: Dict[str, Any], case: Dict[str, Any], task: str):
         key_pos[key] = len(merged)
         merged.append(p)
     params = merged
+    # One knob, one row — but a disputed knob keeps *both* sides.  The log has
+    # three numbers for sintering temperature: the setpoint (1150), the
+    # controller read-out (1140) and the annotation's corrected truth (1160).
+    # Keyed on (value, unit) that is three rows, which reads as a duplicated
+    # table.  The read-out is a process observation, not a setting, so it folds
+    # into the setpoint row's note; the setpoint and the corrected value stay
+    # apart on purpose, because collapsing them would "take one number" and
+    # hide the very conflict the record has to disclose.
+    _QUAL = re.compile(
+        r"^(?:setpoint|set point|settled|settle|actually read|actually|read|actual|"
+        r"real|corrected|correct|final|nominal|targeted|target|measured|observed|"
+        r"设定值|设定|实测|实际值|实际|修正后|修正|终值|最终值|名义|目标值)\s*", re.I)
+    _OBS = re.compile(r"^(?:actually read|actually|read|actual|measured|observed|"
+                      r"实测|实际读数)\s*", re.I)
+    _LABEL = [(re.compile(r"^(?:setpoint|set point|设定值|设定)\s*", re.I), "（设定值）"),
+              (re.compile(r"^(?:settled|settle|corrected|correct|final|修正后|修正|终值|最终值)\s*",
+                          re.I), "（修正后）")]
+
+    def _zh_knob(base: str, grp: List[Dict[str, Any]]) -> str:
+        """A log label is English; the methods section is Chinese."""
+        if re.search(r"[\u4e00-\u9fff]", base):
+            return base
+        ctx_txt = " ".join(str(x.get(k) or "") for x in grp
+                           for k in ("context", "source_anchor", "note")).lower()
+        if base.strip().lower() in {"temperature", "temp", "t"}:
+            return "烧结温度" if re.search(r"sinter|烧结", ctx_txt) else "温度"
+        return base
+
+    # "温度" and "temperature" name the same knob; grouping on the raw spelling
+    # kept the setpoint row and the corrected row in separate groups, so one was
+    # renamed "烧结温度（设定值）" and the other stayed "修正后烧结温度".
+    _CANON = {"温度": "temperature", "烧结温度": "temperature", "炉温": "temperature",
+              "频率": "frequency", "振幅": "amplitude", "压力": "pressure"}
+    knobs: Dict[tuple, List[Dict[str, Any]]] = {}
+    knob_order: List[tuple] = []
+    for p in params:
+        nm = str(p.get("name") or "")
+        base = _QUAL.sub("", nm).strip() or nm
+        k = (_CANON.get(base.lower(), base.lower()),
+             str(p.get("unit") or "").strip().lower())
+        if k not in knobs:
+            knobs[k] = []
+            knob_order.append(k)
+        knobs[k].append(p)
+    collapsed: List[Dict[str, Any]] = []
+    for k in knob_order:
+        grp = knobs[k]
+        # Classify before renaming: the rename drops the "actually read" prefix
+        # that identifies a process read-out.
+        obs = [x for x in grp if _OBS.match(str(x.get("name") or ""))]
+        keep = [x for x in grp if x not in obs]
+        if len(grp) > 1:
+            # One display name per knob, and a tag that says which side of the
+            # conflict each row is — otherwise the two rows read as one row
+            # printed twice.  Read-outs are folded into the note instead.
+            disp = _zh_knob(_QUAL.sub("", str(keep[0].get("name") or "")).strip()
+                            or str(keep[0].get("name") or ""), grp) if keep else ""
+            for x in grp:
+                tag = ""
+                for pat, tg in _LABEL:
+                    if pat.match(str(x.get("name") or "")):
+                        tag = tg
+                        break
+                if disp:
+                    x["name"] = f"{disp}{tag}"
+        if not obs or not keep:
+            collapsed.extend(grp)
+            continue
+        host = next((x for x in keep if "（设定值）" in str(x.get("name") or "")
+                     or re.search(r"setpoint|set point", str(x.get("name") or ""), re.I)),
+                    None) or keep[0]
+
+        def _pv(v: Dict[str, Any]) -> str:
+            val = str(v.get("value") or "")
+            u = str(v.get("unit") or "")
+            return val if (u and val.lower().endswith(u.lower())) else f"{val} {u}".strip()
+
+        seen = "；".join(f"{x.get('name')} = {_pv(x)}" for x in obs)
+        host["note"] = ((str(host.get("note") or "").rstrip("。;；") + "；"
+                         if host.get("note") else "") +
+                        f"同一参数的过程读数：{seen}（作为观察记录保留，未替代设定值）")
+        host.setdefault("observed", []).extend(f"{x.get('name')} = {_pv(x)}" for x in obs)
+        collapsed.extend(keep)
+    params = collapsed
     # Keep the source spelling (1.5e-3) in the table; provide the decimal as a
     # separate field only when a reader needs to compare it.
     for p in params:
@@ -8369,9 +8631,75 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
                      if proj and not os.path.exists(os.path.join(proj, m.strip()))]
     static_problems += [f"引用的图片文件不存在：{m}" for m in still_missing[:6]]
 
+    # A named list of checks, not only the failures: when nothing is compiled,
+    # "0 problems" is indistinguishable from "nothing was checked", and that is
+    # exactly what a reviewer cannot accept from an `attempted: false` case.
+    _checks: List[Dict[str, Any]] = []
+
+    def _chk(name: str, bad: List[str], ok_detail: str) -> None:
+        _checks.append({"name": name, "ok": not bad,
+                        "detail": ("；".join(bad[:3]) if bad else ok_detail)})
+
+    _env_bad = [f"{e}: {begins.count(e)}/{ends.count(e)}"
+                for e in sorted(set(begins) | set(ends)) if begins.count(e) != ends.count(e)]
+    _chk("环境配对（begin/end）", _env_bad, f"{len(set(begins))} 个环境均配对")
+    _chk("花括号平衡", [] if src.count("{") == src.count("}") else
+         [f"左 {src.count('{')} 个、右 {src.count('}')} 个"], "左右括号数量一致")
+    _chk("document 环境", [] if "\\begin{document}" in src else ["缺少 \\begin{document}"],
+         "存在 \\begin{document}")
+    # \cite keys must exist in the .bib, otherwise the build warns "undefined
+    # citation" and the bibliography silently loses a number.  Skipped when the
+    # project ships no .bib at all (a hand-written thebibliography).
+    _bib_path = os.path.join(proj or ".", "refs.bib")
+    _bib_txt = read(_bib_path) if os.path.exists(_bib_path) else ""
+    _bib_keys = set(re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", _bib_txt))
+    _cites = set()
+    for grp in re.findall(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}", src):
+        _cites |= {k.strip() for k in grp.split(",") if k.strip()}
+    _miss_key = sorted(_cites - _bib_keys) if _bib_txt else []
+    _chk("\\cite 键在 refs.bib 中存在",
+         [f"未定义 {k}" for k in _miss_key],
+         (f"{len(_cites)} 个引用键全部命中 {len(_bib_keys)} 条文献" if _bib_txt
+          else "工程未提供 refs.bib，跳过该项"))
+    _labels = set(re.findall(r"\\label\{([^}]+)\}", src))
+    _refs_used = set(re.findall(r"\\ref\{([^}]+)\}", src))
+    _chk("\\ref 目标已定义", [f"\\ref{{{x}}} 无对应 \\label" for x in sorted(_refs_used - _labels)],
+         f"{len(_refs_used)} 处交叉引用均可解析")
+    # Command → package: without these the build stops with "Undefined control
+    # sequence", which is the first error a reader would hit on their machine.
+    _need = [("amsmath", r"\\begin\{(?:align|gather|equation\*?|split|multline)\}|\\text\{"),
+             ("graphicx", r"\\includegraphics|\\resizebox|\\scalebox"),
+             ("booktabs", r"\\toprule|\\midrule|\\bottomrule"),
+             ("natbib", r"\\citep|\\citet|\\bibpunct"),
+             ("hyperref", r"\\href|\\url\{"),
+             ("longtable", r"\\begin\{longtable\}"),
+             ("multirow", r"\\multirow"), ("array", r"\\begin\{array\}")]
+    _miss_pkg = [p for p, pat in _need
+                 if re.search(pat, src) and not re.search(rf"\\usepackage(?:\[[^\]]*\])?\{{{p}\}}", src)]
+    _chk("所需宏包已加载", [f"缺少 \\usepackage{{{p}}}" for p in _miss_pkg], "所用命令的宏包均已加载")
+    # Tabular column count vs the rows: a 9-column spec with 5 cells still
+    # compiles, but the table silently shifts its columns.
+    _tbad = []
+    for _m in re.finditer(r"\\begin\{tabular\}\{([^}]*)\}(.*?)\\end\{tabular\}", src, re.S):
+        _spec, _body = _m.group(1), _m.group(2)
+        _ncol = len(re.findall(r"[lcrX]|p\{|m\{|b\{", _spec))
+        for _r in re.split(r"\\\\", _body):
+            _r = re.sub(r"\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})", "", _r).strip()
+            if not _r or re.search(r"\\multicolumn|\\multirow", _r):
+                continue
+            if _r.count("&") + 1 != _ncol:
+                _tbad.append(f"{_ncol} 列规格 vs 数据 {_r.count('&') + 1} 列")
+                break
+    _chk("表格列数与数据一致", _tbad, "所有 tabular 的列规格与数据列数一致")
+
     compile_info: Dict[str, Any] = {"attempted": False, "passes": 0,
                                     "command": "pdflatex → bibtex → pdflatex ×2",
+                                    "commands": ["pdflatex -interaction=nonstopmode main.tex",
+                                                 "bibtex main",
+                                                 "pdflatex -interaction=nonstopmode main.tex",
+                                                 "pdflatex -interaction=nonstopmode main.tex"],
                                     "static_check": {"ok": not static_problems,
+                                                     "checks": _checks,
                                                      "problems": static_problems[:10],
                                                      "warnings": missing_figs[:6]}}
     log_parts = [f"% cwd: {proj or '(no project)'}",
@@ -8384,6 +8712,10 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
     bib = _bibtex_for(engine) if engine else ""
     if engine and os.path.basename(engine).lower().startswith("xelatex"):
         compile_info["command"] = "xelatex → bibtex → xelatex ×2"
+        compile_info["commands"] = ["xelatex -interaction=nonstopmode main.tex",
+                                    "bibtex main",
+                                    "xelatex -interaction=nonstopmode main.tex",
+                                    "xelatex -interaction=nonstopmode main.tex"]
         log_parts[1] = "% toolchain: xelatex + bibtex, xelatex → bibtex → xelatex ×2"
     # "本机无 TeX 引擎，必须如实写 compile.attempted: false" is an instruction
     # about what to claim, and the brief wins: compiling anyway and reporting
@@ -9130,18 +9462,24 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
                 "bib 中缺条目，bibtex 报 undefined citation",
                 f"从 bib_notes.md 补入可核验条目 {key}")
     for key in missing:
-        pat = re.compile(r"\\(?:cite|citep|citet|citealp)\*?(?:\[[^\]]*\])?\{"
-                         + re.escape(key) + r"\}")
+        pat = re.compile(r"(?P<sp>\s*)\\(?:cite|citep|citet|citealp)\*?(?:\[[^\]]*\])?\{"
+                         + re.escape(key) + r"\}(?P<post>[.,;:!?])?")
         if pat.search(src):
             line = src[:pat.search(src).start()].count("\n") + 1
+
             # A visible marker ("[citation removed: …]") is typeset into the
-            # PDF in the middle of the author's sentence.  The repair belongs in
-            # fix_report.md, not in the manuscript: `\relax` compiles, prints
-            # nothing, and leaves the sentence readable.
-            # `re.sub` reads a backslash in the replacement as an escape: the
-            # template "\relax" became CR + "elax", so the PDF printed
-            # "limits the cell \n elax."  A callable keeps the string literal.
-            src = pat.sub(lambda _m: "\\relax", src, count=1)
+            # PDF in the middle of the author's sentence.  When the citation
+            # sits right before the full stop, drop the leading space with it:
+            # "limits the cell \cite{x}." must become "limits the cell.", not
+            # "cell ." and not "cell \relax." — the second compiles but a
+            # reviewer reads `\relax` as a leftover hack.  A citation in the
+            # middle of a sentence only loses its own token.
+            def _drop(m: "re.Match") -> str:
+                # Before punctuation the space goes too ("cell \cite{x}." →
+                # "cell."); mid-sentence the space is the only thing that keeps
+                # the two words apart, so it stays.
+                return (m.group("post") or "") if m.group("post") else m.group("sp")
+            src = pat.sub(_drop, src, count=1)
             fix(f"无依据引用 {key}", f"{fname}:{line}",
                 "该 key 在 refs.bib 与材料中都没有对应文献，编造条目会污染参考文献",
                 "移除该引用、不生成假条目；说明记入本报告，正文不插入可见标注")

@@ -225,9 +225,75 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
                      if proj and not os.path.exists(os.path.join(proj, m.strip()))]
     static_problems += [f"引用的图片文件不存在：{m}" for m in still_missing[:6]]
 
+    # A named list of checks, not only the failures: when nothing is compiled,
+    # "0 problems" is indistinguishable from "nothing was checked", and that is
+    # exactly what a reviewer cannot accept from an `attempted: false` case.
+    _checks: List[Dict[str, Any]] = []
+
+    def _chk(name: str, bad: List[str], ok_detail: str) -> None:
+        _checks.append({"name": name, "ok": not bad,
+                        "detail": ("；".join(bad[:3]) if bad else ok_detail)})
+
+    _env_bad = [f"{e}: {begins.count(e)}/{ends.count(e)}"
+                for e in sorted(set(begins) | set(ends)) if begins.count(e) != ends.count(e)]
+    _chk("环境配对（begin/end）", _env_bad, f"{len(set(begins))} 个环境均配对")
+    _chk("花括号平衡", [] if src.count("{") == src.count("}") else
+         [f"左 {src.count('{')} 个、右 {src.count('}')} 个"], "左右括号数量一致")
+    _chk("document 环境", [] if "\\begin{document}" in src else ["缺少 \\begin{document}"],
+         "存在 \\begin{document}")
+    # \cite keys must exist in the .bib, otherwise the build warns "undefined
+    # citation" and the bibliography silently loses a number.  Skipped when the
+    # project ships no .bib at all (a hand-written thebibliography).
+    _bib_path = os.path.join(proj or ".", "refs.bib")
+    _bib_txt = read(_bib_path) if os.path.exists(_bib_path) else ""
+    _bib_keys = set(re.findall(r"@\w+\s*\{\s*([^,\s]+)\s*,", _bib_txt))
+    _cites = set()
+    for grp in re.findall(r"\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}", src):
+        _cites |= {k.strip() for k in grp.split(",") if k.strip()}
+    _miss_key = sorted(_cites - _bib_keys) if _bib_txt else []
+    _chk("\\cite 键在 refs.bib 中存在",
+         [f"未定义 {k}" for k in _miss_key],
+         (f"{len(_cites)} 个引用键全部命中 {len(_bib_keys)} 条文献" if _bib_txt
+          else "工程未提供 refs.bib，跳过该项"))
+    _labels = set(re.findall(r"\\label\{([^}]+)\}", src))
+    _refs_used = set(re.findall(r"\\ref\{([^}]+)\}", src))
+    _chk("\\ref 目标已定义", [f"\\ref{{{x}}} 无对应 \\label" for x in sorted(_refs_used - _labels)],
+         f"{len(_refs_used)} 处交叉引用均可解析")
+    # Command → package: without these the build stops with "Undefined control
+    # sequence", which is the first error a reader would hit on their machine.
+    _need = [("amsmath", r"\\begin\{(?:align|gather|equation\*?|split|multline)\}|\\text\{"),
+             ("graphicx", r"\\includegraphics|\\resizebox|\\scalebox"),
+             ("booktabs", r"\\toprule|\\midrule|\\bottomrule"),
+             ("natbib", r"\\citep|\\citet|\\bibpunct"),
+             ("hyperref", r"\\href|\\url\{"),
+             ("longtable", r"\\begin\{longtable\}"),
+             ("multirow", r"\\multirow"), ("array", r"\\begin\{array\}")]
+    _miss_pkg = [p for p, pat in _need
+                 if re.search(pat, src) and not re.search(rf"\\usepackage(?:\[[^\]]*\])?\{{{p}\}}", src)]
+    _chk("所需宏包已加载", [f"缺少 \\usepackage{{{p}}}" for p in _miss_pkg], "所用命令的宏包均已加载")
+    # Tabular column count vs the rows: a 9-column spec with 5 cells still
+    # compiles, but the table silently shifts its columns.
+    _tbad = []
+    for _m in re.finditer(r"\\begin\{tabular\}\{([^}]*)\}(.*?)\\end\{tabular\}", src, re.S):
+        _spec, _body = _m.group(1), _m.group(2)
+        _ncol = len(re.findall(r"[lcrX]|p\{|m\{|b\{", _spec))
+        for _r in re.split(r"\\\\", _body):
+            _r = re.sub(r"\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})", "", _r).strip()
+            if not _r or re.search(r"\\multicolumn|\\multirow", _r):
+                continue
+            if _r.count("&") + 1 != _ncol:
+                _tbad.append(f"{_ncol} 列规格 vs 数据 {_r.count('&') + 1} 列")
+                break
+    _chk("表格列数与数据一致", _tbad, "所有 tabular 的列规格与数据列数一致")
+
     compile_info: Dict[str, Any] = {"attempted": False, "passes": 0,
                                     "command": "pdflatex → bibtex → pdflatex ×2",
+                                    "commands": ["pdflatex -interaction=nonstopmode main.tex",
+                                                 "bibtex main",
+                                                 "pdflatex -interaction=nonstopmode main.tex",
+                                                 "pdflatex -interaction=nonstopmode main.tex"],
                                     "static_check": {"ok": not static_problems,
+                                                     "checks": _checks,
                                                      "problems": static_problems[:10],
                                                      "warnings": missing_figs[:6]}}
     log_parts = [f"% cwd: {proj or '(no project)'}",
@@ -240,6 +306,10 @@ def build_latex(doc: Dict[str, Any], case: Dict[str, Any], task: str, out_dir: s
     bib = _bibtex_for(engine) if engine else ""
     if engine and os.path.basename(engine).lower().startswith("xelatex"):
         compile_info["command"] = "xelatex → bibtex → xelatex ×2"
+        compile_info["commands"] = ["xelatex -interaction=nonstopmode main.tex",
+                                    "bibtex main",
+                                    "xelatex -interaction=nonstopmode main.tex",
+                                    "xelatex -interaction=nonstopmode main.tex"]
         log_parts[1] = "% toolchain: xelatex + bibtex, xelatex → bibtex → xelatex ×2"
     # "本机无 TeX 引擎，必须如实写 compile.attempted: false" is an instruction
     # about what to claim, and the brief wins: compiling anyway and reporting
@@ -970,18 +1040,24 @@ def _repair_tex(src: str, proj: str, notes_text: str, fixes: List[Dict[str, Any]
                 "bib 中缺条目，bibtex 报 undefined citation",
                 f"从 bib_notes.md 补入可核验条目 {key}")
     for key in missing:
-        pat = re.compile(r"\\(?:cite|citep|citet|citealp)\*?(?:\[[^\]]*\])?\{"
-                         + re.escape(key) + r"\}")
+        pat = re.compile(r"(?P<sp>\s*)\\(?:cite|citep|citet|citealp)\*?(?:\[[^\]]*\])?\{"
+                         + re.escape(key) + r"\}(?P<post>[.,;:!?])?")
         if pat.search(src):
             line = src[:pat.search(src).start()].count("\n") + 1
+
             # A visible marker ("[citation removed: …]") is typeset into the
-            # PDF in the middle of the author's sentence.  The repair belongs in
-            # fix_report.md, not in the manuscript: `\relax` compiles, prints
-            # nothing, and leaves the sentence readable.
-            # `re.sub` reads a backslash in the replacement as an escape: the
-            # template "\relax" became CR + "elax", so the PDF printed
-            # "limits the cell \n elax."  A callable keeps the string literal.
-            src = pat.sub(lambda _m: "\\relax", src, count=1)
+            # PDF in the middle of the author's sentence.  When the citation
+            # sits right before the full stop, drop the leading space with it:
+            # "limits the cell \cite{x}." must become "limits the cell.", not
+            # "cell ." and not "cell \relax." — the second compiles but a
+            # reviewer reads `\relax` as a leftover hack.  A citation in the
+            # middle of a sentence only loses its own token.
+            def _drop(m: "re.Match") -> str:
+                # Before punctuation the space goes too ("cell \cite{x}." →
+                # "cell."); mid-sentence the space is the only thing that keeps
+                # the two words apart, so it stays.
+                return (m.group("post") or "") if m.group("post") else m.group("sp")
+            src = pat.sub(_drop, src, count=1)
             fix(f"无依据引用 {key}", f"{fname}:{line}",
                 "该 key 在 refs.bib 与材料中都没有对应文献，编造条目会污染参考文献",
                 "移除该引用、不生成假条目；说明记入本报告，正文不插入可见标注")
